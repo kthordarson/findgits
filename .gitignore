@@ -24,3 +24,4 @@ gitrepo.db-journal
 .ipynb_checkpoints/Untitled-checkpoint.ipynb
 check_unlinked.py
 .ipynb_checkpoints/findgits-checkpoint.py
+*_f.py
