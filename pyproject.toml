@@ -32,8 +32,12 @@ line-length = 140
 target-version = "py311"
 
 [tool.ruff.format]
-indent-style = "tab"
+indent-style = "space"
+skip-magic-trailing-comma = true  # collapse wrapped calls/collections that fit on one line
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "RUF"]
-ignore = ["W191", "E101", "E501", "RUF001"]
+ignore = ["E501", "RUF001"]
+
+[tool.ruff.lint.isort]
+split-on-trailing-comma = false

@@ -28,11 +28,20 @@ class FakeGraphQL:
         start = int(v["cursor"] or 0)
         page = STARS[start : start + v["first"]]
         end = start + len(page)
-        return httpx.Response(200, json={"data": {"viewer": {"starredRepositories": {
-            "totalCount": len(STARS),
-            "pageInfo": {"hasNextPage": end < len(STARS), "endCursor": str(end)},
-            "edges": [{"starredAt": at, "node": n} for at, n in page],
-        }}}})
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "viewer": {
+                        "starredRepositories": {
+                            "totalCount": len(STARS),
+                            "pageInfo": {"hasNextPage": end < len(STARS), "endCursor": str(end)},
+                            "edges": [{"starredAt": at, "node": n} for at, n in page],
+                        }
+                    }
+                }
+            },
+        )
 
 
 def client(handler) -> GitHub:

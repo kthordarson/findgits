@@ -1,4 +1,5 @@
 """Bring the database in line with GitHub (stars, lists, metadata) and the local disk (clones)."""
+
 from __future__ import annotations
 
 import os
@@ -16,223 +17,219 @@ from .scanner import ScanResult
 
 
 class RepoIndex:
-	"""Find-or-create Repo rows by key or GitHub node id, with an in-memory index for bulk work."""
+    """Find-or-create Repo rows by key or GitHub node id, with an in-memory index for bulk work."""
 
-	def __init__(self, session: Session):
-		self.session = session
-		repos = session.scalars(select(Repo)).all()
-		self.by_key = {r.key: r for r in repos}
-		self.by_node = {r.node_id: r for r in repos if r.node_id}
+    def __init__(self, session: Session):
+        self.session = session
+        repos = session.scalars(select(Repo)).all()
+        self.by_key = {r.key: r for r in repos}
+        self.by_node = {r.node_id: r for r in repos if r.node_id}
 
-	def get(self, host: str, path: str, node_id: str | None = None) -> Repo:
-		key = repo_key(host, path)
-		repo = (self.by_node.get(node_id) if node_id else None) or self.by_key.get(key)
-		if repo is None:
-			repo = Repo(key=key, host=host, full_name=path, node_id=node_id)
-			self.session.add(repo)
-			self.by_key[key] = repo
-			if node_id:
-				self.by_node[node_id] = repo
-		return repo
+    def get(self, host: str, path: str, node_id: str | None = None) -> Repo:
+        key = repo_key(host, path)
+        repo = (self.by_node.get(node_id) if node_id else None) or self.by_key.get(key)
+        if repo is None:
+            repo = Repo(key=key, host=host, full_name=path, node_id=node_id)
+            self.session.add(repo)
+            self.by_key[key] = repo
+            if node_id:
+                self.by_node[node_id] = repo
+        return repo
 
-	def get_github(self, full_name: str, node_id: str | None = None) -> Repo:
-		return self.get("github.com", full_name, node_id)
+    def get_github(self, full_name: str, node_id: str | None = None) -> Repo:
+        return self.get("github.com", full_name, node_id)
 
-	def apply(self, repo: Repo, node: dict) -> Repo:
-		"""Copy GitHub metadata onto repo. Handles renames: if the node belongs to another row, merge into it."""
-		row = repo_to_row(node)
-		other = self.by_node.get(row["node_id"]) if row["node_id"] else None
-		if other is not None and other is not repo:
-			self.merge(repo, other)
-			repo = other
-		new_key = repo_key("github.com", row["full_name"])
-		if new_key != repo.key and new_key not in self.by_key:  # renamed on GitHub
-			self.by_key.pop(repo.key, None)
-			repo.key = new_key
-			self.by_key[new_key] = repo
-		for k, v in row.items():
-			setattr(repo, k, v)
-		repo.gh_status = "ok"
-		repo.fetched_at = utcnow()
-		if repo.node_id:
-			self.by_node[repo.node_id] = repo
-		return repo
+    def apply(self, repo: Repo, node: dict) -> Repo:
+        """Copy GitHub metadata onto repo. Handles renames: if the node belongs to another row, merge into it."""
+        row = repo_to_row(node)
+        other = self.by_node.get(row["node_id"]) if row["node_id"] else None
+        if other is not None and other is not repo:
+            self.merge(repo, other)
+            repo = other
+        new_key = repo_key("github.com", row["full_name"])
+        if new_key != repo.key and new_key not in self.by_key:  # renamed on GitHub
+            self.by_key.pop(repo.key, None)
+            repo.key = new_key
+            self.by_key[new_key] = repo
+        for k, v in row.items():
+            setattr(repo, k, v)
+        repo.gh_status = "ok"
+        repo.fetched_at = utcnow()
+        if repo.node_id:
+            self.by_node[repo.node_id] = repo
+        return repo
 
-	def merge(self, src: Repo, dst: Repo) -> None:
-		"""Move clones, list memberships and star state from src to dst, then delete src."""
-		logger.info(f"merging {src.key} into {dst.key}")
-		for clone in list(src.clones):
-			clone.repo = dst
-		for lst in list(src.lists):
-			if lst not in dst.lists:
-				dst.lists.append(lst)
-		dst.is_starred = dst.is_starred or src.is_starred
-		dst.starred_at = dst.starred_at or src.starred_at
-		self.by_key.pop(src.key, None)
-		if src.node_id and self.by_node.get(src.node_id) is src:
-			self.by_node.pop(src.node_id)
-		if src in self.session.new:
-			self.session.expunge(src)
-		else:
-			self.session.delete(src)
-		self.session.flush()
+    def merge(self, src: Repo, dst: Repo) -> None:
+        """Move clones, list memberships and star state from src to dst, then delete src."""
+        logger.info(f"merging {src.key} into {dst.key}")
+        for clone in list(src.clones):
+            clone.repo = dst
+        for lst in list(src.lists):
+            if lst not in dst.lists:
+                dst.lists.append(lst)
+        dst.is_starred = dst.is_starred or src.is_starred
+        dst.starred_at = dst.starred_at or src.starred_at
+        self.by_key.pop(src.key, None)
+        if src.node_id and self.by_node.get(src.node_id) is src:
+            self.by_node.pop(src.node_id)
+        if src in self.session.new:
+            self.session.expunge(src)
+        else:
+            self.session.delete(src)
+        self.session.flush()
 
 
 def sync_stars(session: Session, gh: GitHub) -> dict:
-	"""Mark every starred repo, refresh its metadata, and unmark repos that are no longer starred."""
-	index = RepoIndex(session)
-	starred = gh.starred()
-	seen: set[int] = set()
-	new = 0
-	for starred_at, node in starred:
-		repo = index.get_github(node["nameWithOwner"], node["id"])
-		if repo.id is None:
-			new += 1
-		repo = index.apply(repo, node)
-		repo.is_starred = True
-		repo.starred_at = parse_time(starred_at)
-		session.flush()
-		seen.add(repo.id)
-	unstarred = 0
-	for repo in session.scalars(select(Repo).where(Repo.is_starred)):
-		if repo.id not in seen:
-			repo.is_starred = False
-			repo.starred_at = None
-			unstarred += 1
-	session.commit()
-	result = {"starred": len(starred), "new": new, "unstarred": unstarred}
-	logger.info(f"stars synced: {result}")
-	return result
+    """Mark every starred repo, refresh its metadata, and unmark repos that are no longer starred."""
+    index = RepoIndex(session)
+    starred = gh.starred()
+    seen: set[int] = set()
+    new = 0
+    for starred_at, node in starred:
+        repo = index.get_github(node["nameWithOwner"], node["id"])
+        if repo.id is None:
+            new += 1
+        repo = index.apply(repo, node)
+        repo.is_starred = True
+        repo.starred_at = parse_time(starred_at)
+        session.flush()
+        seen.add(repo.id)
+    unstarred = 0
+    for repo in session.scalars(select(Repo).where(Repo.is_starred)):
+        if repo.id not in seen:
+            repo.is_starred = False
+            repo.starred_at = None
+            unstarred += 1
+    session.commit()
+    result = {"starred": len(starred), "new": new, "unstarred": unstarred}
+    logger.info(f"stars synced: {result}")
+    return result
 
 
 def sync_lists(session: Session, gh: GitHub) -> dict:
-	"""Mirror GitHub star lists and their memberships. GitHub is the source of truth."""
-	index = RepoIndex(session)
-	local = session.scalars(select(StarList).options(selectinload(StarList.repos))).all()
-	by_node = {lst.node_id: lst for lst in local if lst.node_id}
-	by_name = {lst.name.lower(): lst for lst in local if not lst.node_id}  # migrated, never synced
-	keep: set[int] = set()
-	memberships = 0
-	for data in gh.lists():
-		lst = by_node.get(data["id"]) or by_name.pop(data["name"].lower(), None)
-		if lst is None:
-			lst = StarList(name=data["name"])
-			session.add(lst)
-		lst.node_id = data["id"]
-		lst.name = data["name"]
-		lst.slug = data.get("slug")
-		lst.description = data.get("description") or None
-		lst.is_private = bool(data.get("isPrivate"))
-		lst.created_at = parse_time(data.get("createdAt"))
-		lst.updated_at = parse_time(data.get("updatedAt"))
-		lst.repos = [index.get_github(item["nameWithOwner"], item["id"]) for item in data["items"]]
-		memberships += len(lst.repos)
-		session.flush()
-		keep.add(lst.id)
-	removed = 0
-	for lst in local:
-		if lst.id not in keep:
-			session.delete(lst)
-			removed += 1
-	session.commit()
-	result = {"lists": len(keep), "memberships": memberships, "removed": removed}
-	logger.info(f"lists synced: {result}")
-	return result
+    """Mirror GitHub star lists and their memberships. GitHub is the source of truth."""
+    index = RepoIndex(session)
+    local = session.scalars(select(StarList).options(selectinload(StarList.repos))).all()
+    by_node = {lst.node_id: lst for lst in local if lst.node_id}
+    by_name = {lst.name.lower(): lst for lst in local if not lst.node_id}  # migrated, never synced
+    keep: set[int] = set()
+    memberships = 0
+    for data in gh.lists():
+        lst = by_node.get(data["id"]) or by_name.pop(data["name"].lower(), None)
+        if lst is None:
+            lst = StarList(name=data["name"])
+            session.add(lst)
+        lst.node_id = data["id"]
+        lst.name = data["name"]
+        lst.slug = data.get("slug")
+        lst.description = data.get("description") or None
+        lst.is_private = bool(data.get("isPrivate"))
+        lst.created_at = parse_time(data.get("createdAt"))
+        lst.updated_at = parse_time(data.get("updatedAt"))
+        lst.repos = [index.get_github(item["nameWithOwner"], item["id"]) for item in data["items"]]
+        memberships += len(lst.repos)
+        session.flush()
+        keep.add(lst.id)
+    removed = 0
+    for lst in local:
+        if lst.id not in keep:
+            session.delete(lst)
+            removed += 1
+    session.commit()
+    result = {"lists": len(keep), "memberships": memberships, "removed": removed}
+    logger.info(f"lists synced: {result}")
+    return result
 
 
 def refresh_metadata(session: Session, gh: GitHub, max_age_hours: float | None = None, only_missing: bool = True) -> dict:
-	"""Fetch GitHub metadata for repos that have none (or older than max_age_hours)."""
-	query = select(Repo).where(Repo.host == "github.com")
-	if only_missing:
-		query = query.where(Repo.fetched_at.is_(None))
-	elif max_age_hours is not None:
-		cutoff = utcnow() - timedelta(hours=max_age_hours)
-		query = query.where((Repo.fetched_at.is_(None)) | (Repo.fetched_at < cutoff))
-	repos = session.scalars(query).all()
-	if not repos:
-		return {"checked": 0, "found": 0, "not_found": 0}
-	index = RepoIndex(session)
-	nodes = gh.repos([r.full_name for r in repos])
-	found = not_found = 0
-	for repo in repos:
-		node = nodes.get(repo.full_name)
-		if node is None:
-			repo.gh_status = "not_found"
-			repo.fetched_at = utcnow()
-			not_found += 1
-		else:
-			index.apply(repo, node)
-			found += 1
-	session.commit()
-	result = {"checked": len(repos), "found": found, "not_found": not_found}
-	logger.info(f"metadata refreshed: {result}")
-	return result
+    """Fetch GitHub metadata for repos that have none (or older than max_age_hours)."""
+    query = select(Repo).where(Repo.host == "github.com")
+    if only_missing:
+        query = query.where(Repo.fetched_at.is_(None))
+    elif max_age_hours is not None:
+        cutoff = utcnow() - timedelta(hours=max_age_hours)
+        query = query.where((Repo.fetched_at.is_(None)) | (Repo.fetched_at < cutoff))
+    repos = session.scalars(query).all()
+    if not repos:
+        return {"checked": 0, "found": 0, "not_found": 0}
+    index = RepoIndex(session)
+    nodes = gh.repos([r.full_name for r in repos])
+    found = not_found = 0
+    for repo in repos:
+        node = nodes.get(repo.full_name)
+        if node is None:
+            repo.gh_status = "not_found"
+            repo.fetched_at = utcnow()
+            not_found += 1
+        else:
+            index.apply(repo, node)
+            found += 1
+    session.commit()
+    result = {"checked": len(repos), "found": found, "not_found": not_found}
+    logger.info(f"metadata refreshed: {result}")
+    return result
 
 
 def _under(path: str, roots: list[str]) -> bool:
-	p = os.path.normcase(path)
-	for root in roots:
-		try:
-			if os.path.commonpath([p, root]) == root:
-				return True
-		except ValueError:  # different drives
-			continue
-	return False
+    p = os.path.normcase(path)
+    for root in roots:
+        try:
+            if os.path.commonpath([p, root]) == root:
+                return True
+        except ValueError:  # different drives
+            continue
+    return False
 
 
 def record_scan(session: Session, results: Iterable[ScanResult], roots: Iterable[str], prune: bool = False) -> dict:
-	"""Upsert clones from a scan and link them to repos. Clones under the scanned roots that
-	were not found are flagged missing (or deleted with prune=True)."""
-	index = RepoIndex(session)
-	clones = {os.path.normcase(c.path): c for c in session.scalars(select(LocalClone))}
-	now = utcnow()
-	seen: set[str] = set()
-	new = 0
-	for r in results:
-		norm = os.path.normcase(r.path)
-		seen.add(norm)
-		clone = clones.get(norm)
-		if clone is None:
-			clone = LocalClone(path=r.path, first_seen=now)
-			session.add(clone)
-			new += 1
-		clone.remote_url = r.remote_url
-		clone.branch = r.branch
-		clone.last_scan = now
-		clone.missing = False
-		if r.stats is not None:
-			clone.size_bytes = r.stats.size_bytes
-			clone.file_count = r.stats.file_count
-			clone.dir_count = r.stats.dir_count
-			clone.last_modified = (
-				datetime.fromtimestamp(r.stats.last_modified, UTC).replace(tzinfo=None) if r.stats.last_modified else None
-			)
-		parsed = parse_remote(r.remote_url)
-		clone.repo = index.get(*parsed) if parsed else None
+    """Upsert clones from a scan and link them to repos. Clones under the scanned roots that
+    were not found are flagged missing (or deleted with prune=True)."""
+    index = RepoIndex(session)
+    clones = {os.path.normcase(c.path): c for c in session.scalars(select(LocalClone))}
+    now = utcnow()
+    seen: set[str] = set()
+    new = 0
+    for r in results:
+        norm = os.path.normcase(r.path)
+        seen.add(norm)
+        clone = clones.get(norm)
+        if clone is None:
+            clone = LocalClone(path=r.path, first_seen=now)
+            session.add(clone)
+            new += 1
+        clone.remote_url = r.remote_url
+        clone.branch = r.branch
+        clone.last_scan = now
+        clone.missing = False
+        if r.stats is not None:
+            clone.size_bytes = r.stats.size_bytes
+            clone.file_count = r.stats.file_count
+            clone.dir_count = r.stats.dir_count
+            clone.last_modified = datetime.fromtimestamp(r.stats.last_modified, UTC).replace(tzinfo=None) if r.stats.last_modified else None
+        parsed = parse_remote(r.remote_url)
+        clone.repo = index.get(*parsed) if parsed else None
 
-	norm_roots = [os.path.normcase(os.path.abspath(r)) for r in roots]
-	missing = 0
-	for norm, clone in clones.items():
-		if norm not in seen and _under(clone.path, norm_roots):
-			missing += 1
-			if prune:
-				session.delete(clone)
-			else:
-				clone.missing = True
-	session.commit()
-	result = {"found": len(seen), "new": new, "missing": missing, "pruned": missing if prune else 0}
-	logger.info(f"scan recorded: {result}")
-	return result
+    norm_roots = [os.path.normcase(os.path.abspath(r)) for r in roots]
+    missing = 0
+    for norm, clone in clones.items():
+        if norm not in seen and _under(clone.path, norm_roots):
+            missing += 1
+            if prune:
+                session.delete(clone)
+            else:
+                clone.missing = True
+    session.commit()
+    result = {"found": len(seen), "new": new, "missing": missing, "pruned": missing if prune else 0}
+    logger.info(f"scan recorded: {result}")
+    return result
 
 
 def find_dupes(session: Session) -> list[Repo]:
-	"""Repos with more than one (present) local clone."""
-	counts = (
-		select(LocalClone.repo_id)
-		.where(LocalClone.repo_id.is_not(None), LocalClone.missing.is_(False))
-		.group_by(LocalClone.repo_id)
-		.having(func.count() > 1)
-	)
-	return list(
-		session.scalars(select(Repo).where(Repo.id.in_(counts)).options(selectinload(Repo.clones)).order_by(Repo.key))
-	)
+    """Repos with more than one (present) local clone."""
+    counts = (
+        select(LocalClone.repo_id)
+        .where(LocalClone.repo_id.is_not(None), LocalClone.missing.is_(False))
+        .group_by(LocalClone.repo_id)
+        .having(func.count() > 1)
+    )
+    return list(session.scalars(select(Repo).where(Repo.id.in_(counts)).options(selectinload(Repo.clones)).order_by(Repo.key)))

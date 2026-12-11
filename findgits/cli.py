@@ -25,10 +25,7 @@ from .sync import record_scan, refresh_metadata, sync_lists, sync_stars
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(
-        prog="findgits",
-        description="Manage GitHub stars, star lists and local git clones.",
-    )
+    p = argparse.ArgumentParser(prog="findgits", description="Manage GitHub stars, star lists and local git clones.")
     p.add_argument(
         "--db",
         default=os.getenv("FINDGITS_DB", "findgits.db"),
@@ -39,39 +36,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("sync", help="fetch stars and lists from GitHub")
     s.add_argument("--no-lists", action="store_true", help="skip star lists")
-    s.add_argument(
-        "--no-metadata",
-        action="store_true",
-        help="skip fetching metadata for non-starred repos",
-    )
+    s.add_argument("--no-metadata", action="store_true", help="skip fetching metadata for non-starred repos")
 
     s = sub.add_parser("scan", help="scan folders for git checkouts")
     s.add_argument("paths", nargs="+", type=Path)
-    s.add_argument(
-        "--exclude",
-        action="append",
-        default=[],
-        metavar="NAME",
-        help="extra folder name to skip (repeatable)",
-    )
-    s.add_argument(
-        "--no-stats",
-        action="store_true",
-        help="skip folder size/file counts (much faster)",
-    )
-    s.add_argument(
-        "--offline",
-        action="store_true",
-        help="do not fetch GitHub metadata for newly found repos",
-    )
-    s.add_argument(
-        "--prune",
-        action="store_true",
-        help="delete clones that no longer exist instead of flagging them",
-    )
-    s.add_argument(
-        "--workers", type=int, default=8, help="threads for folder stats (default 8)"
-    )
+    s.add_argument("--exclude", action="append", default=[], metavar="NAME", help="extra folder name to skip (repeatable)")
+    s.add_argument("--no-stats", action="store_true", help="skip folder size/file counts (much faster)")
+    s.add_argument("--offline", action="store_true", help="do not fetch GitHub metadata for newly found repos")
+    s.add_argument("--prune", action="store_true", help="delete clones that no longer exist instead of flagging them")
+    s.add_argument("--workers", type=int, default=8, help="threads for folder stats (default 8)")
 
     s = sub.add_parser("refresh", help="re-fetch GitHub metadata")
     s.add_argument(
@@ -81,16 +54,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="refresh repos whose metadata is older than this (default: only repos without metadata)",
     )
 
-    sub.add_parser("stats", help="summary, list sizes, languages, topics").add_argument(
-        "--top", type=int, default=20
-    )
+    sub.add_parser("stats", help="summary, list sizes, languages, topics").add_argument("--top", type=int, default=20)
     sub.add_parser("dupes", help="repos cloned in more than one folder")
     s = sub.add_parser("lists", help="starred repos grouped by list")
     s.add_argument("name", nargs="?", help="only this list")
     s.add_argument("--top", type=int, default=20)
-    s = sub.add_parser(
-        "dates", help="clones behind/ahead of GitHub, long-untouched clones"
-    )
+    s = sub.add_parser("dates", help="clones behind/ahead of GitHub, long-untouched clones")
     s.add_argument("--top", type=int, default=20)
     sub.add_parser("ratelimit", help="show GitHub API rate limits")
 
@@ -104,9 +73,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # accept -v after the subcommand too (findgits sync -v); SUPPRESS keeps a top-level -v intact
     for command in sub.choices.values():
-        command.add_argument(
-            "-v", "--verbose", action="store_true", default=argparse.SUPPRESS, help="debug logging"
-        )
+        command.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS, help="debug logging")
     return p
 
 
@@ -116,11 +83,7 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     logger.remove()
-    logger.add(
-        sys.stderr,
-        level="DEBUG" if args.verbose else "INFO",
-        format="<level>{level: <7}</level> {message}",
-    )
+    logger.add(sys.stderr, level="DEBUG" if args.verbose else "INFO", format="<level>{level: <7}</level> {message}")
 
     Session = make_sessionmaker(args.db)
     try:
@@ -134,29 +97,18 @@ def main(argv: list[str] | None = None) -> int:
                         if not args.no_metadata:
                             refresh_metadata(session, gh)
                 case "scan":
-                    results = scan(
-                        args.paths,
-                        DEFAULT_EXCLUDES | set(args.exclude),
-                        not args.no_stats,
-                        args.workers,
-                    )
-                    record_scan(
-                        session, results, [str(p) for p in args.paths], prune=args.prune
-                    )
+                    results = scan(args.paths, DEFAULT_EXCLUDES | set(args.exclude), not args.no_stats, args.workers)
+                    record_scan(session, results, [str(p) for p in args.paths], prune=args.prune)
                     if not args.offline:
                         if get_token():
                             with GitHub.from_env() as gh:
                                 refresh_metadata(session, gh)
                         else:
-                            logger.warning(
-                                "no GitHub token set: skipping metadata fetch (use --offline to silence)"
-                            )
+                            logger.warning("no GitHub token set: skipping metadata fetch (use --offline to silence)")
                     reports.print_dupes(session)
                 case "refresh":
                     with GitHub.from_env() as gh:
-                        refresh_metadata(
-                            session, gh, args.max_age, only_missing=args.max_age is None
-                        )
+                        refresh_metadata(session, gh, args.max_age, only_missing=args.max_age is None)
                 case "stats":
                     reports.print_stats(session, args.top)
                 case "dupes":

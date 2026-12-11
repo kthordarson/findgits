@@ -36,7 +36,9 @@ fragment RepoFields on Repository {
 LIST_FIELDS = "id name slug description isPrivate createdAt updatedAt"
 LIST_ITEMS = "pageInfo { hasNextPage endCursor } nodes { ... on Repository { id nameWithOwner } }"
 
-STARS_QUERY = REPO_FIELDS + """
+STARS_QUERY = (
+    REPO_FIELDS
+    + """
 query($cursor: String, $first: Int!) {
   viewer {
     starredRepositories(first: $first, after: $cursor, orderBy: {field: STARRED_AT, direction: DESC}) {
@@ -47,6 +49,7 @@ query($cursor: String, $first: Int!) {
   }
 }
 """
+)
 
 LISTS_QUERY = f"""
 query($cursor: String, $first: Int!) {{
@@ -79,13 +82,7 @@ def get_token() -> str | None:
 
 
 class GitHub:
-    def __init__(
-        self,
-        token: str,
-        timeout: float = 60.0,
-        max_retries: int = 3,
-        transport: httpx.BaseTransport | None = None,
-    ):
+    def __init__(self, token: str, timeout: float = 60.0, max_retries: int = 3, transport: httpx.BaseTransport | None = None):
         self.max_retries = max_retries
         self.client = httpx.Client(
             base_url=API,
@@ -117,9 +114,7 @@ class GitHub:
 
     # --- transport -----------------------------------------------------------------
 
-    def _request(
-        self, method: str, url: str, retry_gateway: bool = True, **kwargs
-    ) -> httpx.Response:
+    def _request(self, method: str, url: str, retry_gateway: bool = True, **kwargs) -> httpx.Response:
         """retry_gateway=False raises GitHubTimeout on the first 502/503/504 so the caller can
         retry with a smaller query instead of repeating the same one."""
         for attempt in range(self.max_retries + 1):
@@ -134,9 +129,7 @@ class GitHub:
                 if retry_gateway and attempt < self.max_retries:
                     time.sleep(2**attempt)
                     continue
-                raise GitHubTimeout(
-                    f"GitHub {r.status_code} {r.reason_phrase} (GitHub timed out building the response)"
-                )
+                raise GitHubTimeout(f"GitHub {r.status_code} {r.reason_phrase} (GitHub timed out building the response)")
             if r.status_code in (403, 429):
                 wait = self._rate_limit_wait(r)
                 if wait is not None and wait <= 60 and attempt < self.max_retries:
@@ -146,11 +139,7 @@ class GitHub:
             if r.status_code == 401:
                 raise GitHubError("GitHub rejected the token (401)")
             if r.status_code >= 400:
-                detail = (
-                    r.reason_phrase
-                    if "html" in r.headers.get("content-type", "")
-                    else r.text[:300]
-                )
+                detail = r.reason_phrase if "html" in r.headers.get("content-type", "") else r.text[:300]
                 raise GitHubError(f"GitHub {r.status_code}: {detail}")
             return r
         raise GitHubError("retries exhausted")  # pragma: no cover
@@ -159,25 +148,12 @@ class GitHub:
     def _rate_limit_wait(r: httpx.Response) -> float | None:
         if retry_after := r.headers.get("retry-after"):
             return float(retry_after)
-        if r.headers.get("x-ratelimit-remaining") == "0" and (
-            reset := r.headers.get("x-ratelimit-reset")
-        ):
+        if r.headers.get("x-ratelimit-remaining") == "0" and (reset := r.headers.get("x-ratelimit-reset")):
             return max(0.0, float(reset) - time.time()) + 1
         return None
 
-    def graphql(
-        self,
-        query: str,
-        variables: dict | None = None,
-        allow_not_found: bool = False,
-        retry_gateway: bool = True,
-    ) -> dict:
-        body = self._request(
-            "POST",
-            "/graphql",
-            retry_gateway=retry_gateway,
-            json={"query": query, "variables": variables or {}},
-        ).json()
+    def graphql(self, query: str, variables: dict | None = None, allow_not_found: bool = False, retry_gateway: bool = True) -> dict:
+        body = self._request("POST", "/graphql", retry_gateway=retry_gateway, json={"query": query, "variables": variables or {}}).json()
         errors = body.get("errors") or []
         if allow_not_found:
             errors = [e for e in errors if e.get("type") != "NOT_FOUND"]
@@ -202,11 +178,7 @@ class GitHub:
         size = page_size
         while True:
             try:
-                data = self.graphql(
-                    query,
-                    {**(variables or {}), "cursor": cursor, "first": size},
-                    retry_gateway=size <= min_page_size,
-                )
+                data = self.graphql(query, {**(variables or {}), "cursor": cursor, "first": size}, retry_gateway=size <= min_page_size)
             except GitHubTimeout:
                 if size <= min_page_size:
                     raise
@@ -240,11 +212,7 @@ class GitHub:
                 nodes = [n for n in items["nodes"] if n]
                 if items["pageInfo"]["hasNextPage"]:
                     for more in self._paginate(
-                        LIST_ITEMS_QUERY,
-                        ["node", "items"],
-                        {"id": lst["id"]},
-                        items["pageInfo"]["endCursor"],
-                        page_size=100,
+                        LIST_ITEMS_QUERY, ["node", "items"], {"id": lst["id"]}, items["pageInfo"]["endCursor"], page_size=100
                     ):
                         nodes.extend(n for n in more["nodes"] if n)
                 lst["items"] = nodes
@@ -262,14 +230,10 @@ class GitHub:
             fields = []
             for n, full_name in enumerate(chunk):
                 owner, _, name = full_name.partition("/")
-                fields.append(
-                    f"r{n}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ ...RepoFields }}"
-                )
+                fields.append(f"r{n}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ ...RepoFields }}")
             try:
                 data = self.graphql(
-                    REPO_FIELDS + "query {\n" + "\n".join(fields) + "\n}",
-                    allow_not_found=True,
-                    retry_gateway=size <= min_size,
+                    REPO_FIELDS + "query {\n" + "\n".join(fields) + "\n}", allow_not_found=True, retry_gateway=size <= min_size
                 )
             except GitHubTimeout:
                 if size <= min_size:
@@ -288,39 +252,15 @@ class GitHub:
 
     # --- writes --------------------------------------------------------------------
 
-    def create_list(
-        self, name: str, description: str | None = None, is_private: bool = False
-    ) -> dict:
+    def create_list(self, name: str, description: str | None = None, is_private: bool = False) -> dict:
         q = f"mutation($i: CreateUserListInput!) {{ createUserList(input: $i) {{ list {{ {LIST_FIELDS} }} }} }}"
-        data = self.graphql(
-            q,
-            {
-                "i": {
-                    "name": name,
-                    "description": description or "",
-                    "isPrivate": is_private,
-                }
-            },
-        )
+        data = self.graphql(q, {"i": {"name": name, "description": description or "", "isPrivate": is_private}})
         return data["createUserList"]["list"]
 
-    def update_list(
-        self,
-        list_id: str,
-        name: str | None = None,
-        description: str | None = None,
-        is_private: bool | None = None,
-    ) -> dict:
-        fields = {
-            "listId": list_id,
-            "name": name,
-            "description": description,
-            "isPrivate": is_private,
-        }
+    def update_list(self, list_id: str, name: str | None = None, description: str | None = None, is_private: bool | None = None) -> dict:
+        fields = {"listId": list_id, "name": name, "description": description, "isPrivate": is_private}
         q = f"mutation($i: UpdateUserListInput!) {{ updateUserList(input: $i) {{ list {{ {LIST_FIELDS} }} }} }}"
-        data = self.graphql(
-            q, {"i": {k: v for k, v in fields.items() if v is not None}}
-        )
+        data = self.graphql(q, {"i": {k: v for k, v in fields.items() if v is not None}})
         return data["updateUserList"]["list"]
 
     def delete_list(self, list_id: str) -> None:
@@ -349,16 +289,8 @@ def repo_to_row(node: dict[str, Any]) -> dict[str, Any]:
         "description": node.get("description"),
         "homepage": node.get("homepageUrl") or None,
         "language": (node.get("primaryLanguage") or {}).get("name"),
-        "topics": ",".join(
-            t["topic"]["name"]
-            for t in (node.get("repositoryTopics") or {}).get("nodes", [])
-        )
-        or None,
-        "license": (
-            lic.get("spdxId")
-            if lic.get("spdxId") not in (None, "NOASSERTION")
-            else lic.get("name")
-        ),
+        "topics": ",".join(t["topic"]["name"] for t in (node.get("repositoryTopics") or {}).get("nodes", [])) or None,
+        "license": (lic.get("spdxId") if lic.get("spdxId") not in (None, "NOASSERTION") else lic.get("name")),
         "stars": node.get("stargazerCount"),
         "forks": node.get("forkCount"),
         "open_issues": (node.get("issues") or {}).get("totalCount"),
@@ -378,8 +310,4 @@ def parse_time(value: str | None) -> datetime | None:
     """GitHub ISO-8601 ("2024-01-02T03:04:05Z") -> naive UTC datetime."""
     if not value:
         return None
-    return (
-        datetime.fromisoformat(value.replace("Z", "+00:00"))
-        .astimezone(UTC)
-        .replace(tzinfo=None)
-    )
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC).replace(tzinfo=None)
