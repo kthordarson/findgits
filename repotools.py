@@ -636,9 +636,9 @@ async def insert_update_starred_repo(
 			)
 			return None
 	else:
-		logger.info(f"update GitRepo: {git_repo} remote_url: {remote_url}.")
-		if repo_data:
-			update_repo_from_data(git_repo, repo_data)
+		if repo_data and repo_data.get('http_status') not in [404, 401]:
+				logger.info(f'update GitRepo: {git_repo} remote_url: {remote_url}. ')
+				update_repo_from_data(git_repo, repo_data)
 
 	# Create or update GitStar entry
 	if git_repo:

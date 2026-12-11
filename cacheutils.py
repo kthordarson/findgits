@@ -30,7 +30,8 @@ async def get_api_rate_limits(args) -> dict:
 		return rate_limits
 	except Exception as e:
 		logger.error(f'fatal {e} {type(e)}')
-		logger.error(f'traceback: {traceback.format_exc()}')
+		if args.debug:
+			logger.error(f'traceback: {traceback.format_exc()}')
 		raise e
 	rate_limits['rate_limits'] = rates
 	if rate_limits.get('rate_limits', {}).get('status') == 401:
@@ -100,7 +101,8 @@ async def is_rate_limit_hit(args, threshold_percent=10, caller=None) -> bool:
 
 	except Exception as e:
 		logger.error(f"Error checking rate limits: {e} {type(e)}")
-		logger.error(f'traceback: {traceback.format_exc()}')
+		if args.debug:
+			logger.error(f'traceback: {traceback.format_exc()}')
 		# Return True as a precaution when we can't determine limits
 		return True
 	return False
@@ -157,10 +159,16 @@ async def update_repo_cache(repo_url, session, args) -> dict | None:
 						logger.warning(f"Repository error {r.status}: {api_url}")
 						default_repo_data = BLANK_REPO_DATA.copy()
 						default_repo_data['name'] = repo_name
-						default_repo_data['last_status'] = r.status
-						defaultjson = json.dumps([default_repo_data])
-						set_cache_entry(session, cache_key, cache_type, defaultjson, ttl_hours=args.cache_ttl_hours)
-						session.commit()
+						# set_cache_entry(session, cache_key, cache_type, defaultjson)
+						# session.commit()
+						return default_repo_data
+					elif r.status == 401:
+						default_repo_data = BLANK_REPO_DATA.copy()
+						default_repo_data['name'] = repo_name
+						# defaultjson = json.dumps([default_repo_data])
+						# set_cache_entry(session, cache_key, cache_type, defaultjson)
+						# session.commit()
+						logger.error(f"Unauthorized access (401) to repository: {api_url}")
 						return default_repo_data
 					else:
 						logger.error(f"Failed to fetch repository data: {r.status} from {api_url}")
