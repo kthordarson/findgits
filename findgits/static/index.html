@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>findgits</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <h1>findgits</h1>
+  <div id="summary" class="summary"></div>
+  <span id="status" class="status" role="status" aria-live="polite"></span>
+  <button id="sync-btn" type="button" title="Fetch stars, lists and metadata from GitHub">Sync with GitHub</button>
+</header>
+
+<div class="layout">
+  <nav class="sidebar" aria-label="Lists">
+    <div class="side-section">View</div>
+    <ul id="views" class="navlist"></ul>
+    <div class="side-section">
+      Star lists
+      <button id="new-list-btn" type="button" class="icon-btn" title="New list" aria-label="New list">+</button>
+    </div>
+    <ul id="lists" class="navlist"></ul>
+  </nav>
+
+  <main class="content">
+    <div class="toolbar">
+      <input id="q" type="search" placeholder="Search name, description, topic…  ( / )" aria-label="Search">
+      <label>Starred
+        <select id="f-starred"><option value="">any</option><option value="yes">yes</option><option value="no">no</option></select>
+      </label>
+      <label>Cloned
+        <select id="f-cloned"><option value="">any</option><option value="yes">yes</option><option value="no">no</option></select>
+      </label>
+      <label>Language <select id="f-lang"><option value="">any</option></select></label>
+      <label>Group by
+        <select id="group">
+          <option value="">none</option><option value="list">list</option><option value="language">language</option>
+          <option value="owner">owner</option><option value="cloned">clone status</option><option value="year">last push year</option>
+        </select>
+      </label>
+      <label class="check"><input id="f-dupes" type="checkbox"> duplicates only</label>
+      <label class="check"><input id="f-archived" type="checkbox"> hide archived</label>
+      <span id="count" class="count"></span>
+    </div>
+    <div class="table-wrap">
+      <table id="repos">
+        <colgroup>
+          <col style="width:28px"><col style="width:26%"><col><col style="width:110px">
+          <col style="width:72px"><col style="width:18%"><col style="width:96px"><col style="width:92px">
+        </colgroup>
+        <thead><tr>
+          <th data-sort="starred" class="c-star" title="Starred">★</th>
+          <th data-sort="full_name">Repository</th>
+          <th data-sort="description" class="c-desc">Description</th>
+          <th data-sort="language">Language</th>
+          <th data-sort="stars" class="num">Stars</th>
+          <th data-sort="lists">Lists</th>
+          <th data-sort="clones" class="num" title="Local clones">Local</th>
+          <th data-sort="pushed_at">Pushed</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </main>
+
+  <aside id="detail" class="detail" hidden aria-label="Repository details"></aside>
+</div>
+
+<dialog id="list-dialog">
+  <form method="dialog" id="list-form">
+    <h2 id="list-dialog-title">New list</h2>
+    <label>Name <input name="name" required maxlength="100"></label>
+    <label>Description <textarea name="description" rows="3"></textarea></label>
+    <label class="check"><input name="private" type="checkbox"> private</label>
+    <div class="dialog-actions">
+      <button type="button" id="list-delete" class="danger" hidden>Delete list</button>
+      <span class="spacer"></span>
+      <button value="cancel" formnovalidate>Cancel</button>
+      <button value="save" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

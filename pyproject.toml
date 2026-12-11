@@ -1,0 +1,39 @@
+[project]
+name = "findgits"
+version = "2.0.0"
+description = "Manage GitHub stars and star lists, find local git clones and duplicates, browse it all in a small web UI."
+requires-python = ">=3.11"
+dependencies = [
+	"sqlalchemy>=2.0",
+	"httpx>=0.27",
+	"flask>=2.3",
+	"loguru>=0.7",
+]
+
+[project.optional-dependencies]
+mysql = ["pymysql"]
+postgresql = ["psycopg2-binary"]
+
+[project.scripts]
+findgits = "findgits.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["findgits"]
+
+[tool.setuptools.package-data]
+findgits = ["static/*"]
+
+[tool.ruff]
+line-length = 140
+target-version = "py311"
+
+[tool.ruff.format]
+indent-style = "tab"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "RUF"]
+ignore = ["W191", "E101", "E501", "RUF001"]

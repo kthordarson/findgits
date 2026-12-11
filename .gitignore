@@ -7,7 +7,7 @@
 gitrepo.db
 gitrepo.db.bak
 gitrepo.db.bak1
-__pycache__/*
+__pycache__/
 .vscode/
 test*
 temp*
@@ -25,3 +25,8 @@ gitrepo.db-journal
 check_unlinked.py
 .ipynb_checkpoints/findgits-checkpoint.py
 *_f.py
+# keep the test suite and project metadata despite the patterns above
+!tests/
+!tests/**
+!pyproject.toml
+tests/__pycache__/
