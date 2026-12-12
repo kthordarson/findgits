@@ -156,6 +156,7 @@ def create_app(Session: sessionmaker, github_factory: Callable[[], GitHub] = Git
                 abort(_error(400, "unknown list id"))
             if not repo.node_id or any(not lst.node_id for lst in lists):
                 abort(_error(409, "repo or list not synced with GitHub yet - run `findgits sync`"))
+            logger.debug(f"set lists of {repo.full_name}: {sorted(lst.name for lst in repo.lists)} -> {sorted(lst.name for lst in lists)}")
             with gh() as client:
                 client.set_item_lists(repo.node_id, [lst.node_id for lst in lists])
             repo.lists = list(lists)
@@ -169,6 +170,7 @@ def create_app(Session: sessionmaker, github_factory: Callable[[], GitHub] = Git
             repo = s.get(Repo, repo_id) or abort(404)
             if not repo.node_id:
                 abort(_error(409, "repo has no GitHub id - run `findgits sync` or `findgits refresh`"))
+            logger.debug(f"{'star' if starred else 'unstar'} {repo.full_name}")
             with gh() as client:
                 client.set_star(repo.node_id, starred)
             repo.is_starred = starred
@@ -188,6 +190,7 @@ def create_app(Session: sessionmaker, github_factory: Callable[[], GitHub] = Git
         name = (data.get("name") or "").strip()
         if not name:
             abort(_error(400, "name is required"))
+        logger.debug(f"create list {name!r}")
         with gh() as client:
             node = client.create_list(name, data.get("description"), bool(data.get("private")))
         with Session() as s:
@@ -209,6 +212,7 @@ def create_app(Session: sessionmaker, github_factory: Callable[[], GitHub] = Git
             lst = s.get(StarList, list_id) or abort(404)
             if not lst.node_id:
                 abort(_error(409, "list not synced with GitHub yet - run `findgits sync`"))
+            logger.debug(f"update list {lst.name!r}: {data}")
             with gh() as client:
                 node = client.update_list(lst.node_id, data.get("name"), data.get("description"), data.get("private"))
             lst.name = node["name"]
@@ -223,6 +227,7 @@ def create_app(Session: sessionmaker, github_factory: Callable[[], GitHub] = Git
         body()
         with Session() as s:
             lst = s.get(StarList, list_id) or abort(404)
+            logger.debug(f"delete list {lst.name!r} ({len(lst.repos)} repos)")
             if lst.node_id:
                 with gh() as client:
                     client.delete_list(lst.node_id)

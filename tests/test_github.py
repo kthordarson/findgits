@@ -77,6 +77,57 @@ class PaginationTest(unittest.TestCase):
         out = client(handler).repos(names)
         self.assertEqual(sorted(out), sorted(names))
 
+    def test_batch_metadata_per_repo_errors_do_not_fail_the_batch(self, _sleep):
+        def handler(request):
+            return httpx.Response(
+                200,
+                json={
+                    "data": {"r0": node("o/ok"), "r1": None, "r2": None},
+                    "errors": [
+                        {"type": "NOT_FOUND", "path": ["r1"], "message": "Could not resolve to a Repository with the name 'o/gone'."},
+                        {"type": "FORBIDDEN", "path": ["r2"], "message": "Resource not accessible by personal access token"},
+                    ],
+                },
+            )
+
+        out = client(handler).repos(["o/ok", "o/gone", "org/locked"])
+        self.assertEqual(out["o/ok"]["nameWithOwner"], "o/ok")
+        self.assertEqual((out["o/gone"], out["org/locked"]), ("not_found", "no_access"))
+
+    def test_batch_metadata_raises_on_errors_not_about_one_repo(self, _sleep):
+        def handler(request):
+            errors = [{"message": "Something went wrong"}, {"message": "Something went wrong"}]
+            return httpx.Response(200, json={"data": None, "errors": errors})
+
+        with self.assertRaises(GitHubError) as ctx:
+            client(handler).repos(["o/a"])
+        self.assertEqual(str(ctx.exception), "Something went wrong (x2)")
+
+    def test_lists_fetched_without_items_then_items_per_list(self, _sleep):
+        members = {"L1": [f"o/a{i}" for i in range(130)], "L2": ["o/b"], "L3": []}
+        queries = []
+
+        def handler(request):
+            body = json.loads(request.content)
+            v, q = body["variables"], body["query"]
+            queries.append(q)
+            if "viewer" in q:
+                self.assertNotIn("items", q)  # nesting items in the list page is what timed out
+                nodes = [{"id": lid, "name": lid.lower(), "slug": lid.lower()} for lid in members]
+                return httpx.Response(200, json={"data": {"viewer": {"lists": {"pageInfo": {"hasNextPage": False}, "nodes": nodes}}}})
+            start = int(v["cursor"] or 0)
+            names = members[v["id"]][start : start + v["first"]]
+            end = start + len(names)
+            items = {
+                "pageInfo": {"hasNextPage": end < len(members[v["id"]]), "endCursor": str(end)},
+                "nodes": [{"id": f"R_{n}", "nameWithOwner": n} for n in names],
+            }
+            return httpx.Response(200, json={"data": {"node": {"items": items}}})
+
+        lists = client(handler).lists()
+        self.assertEqual({lst["id"]: [i["nameWithOwner"] for i in lst["items"]] for lst in lists}, members)
+        self.assertEqual(len(queries), 1 + 2 + 1 + 1)  # lists page + L1 in two pages + L2 + L3
+
     def test_other_errors_are_not_retried_as_timeouts(self, _sleep):
         calls = []
 

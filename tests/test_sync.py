@@ -96,7 +96,7 @@ class SyncTest(unittest.TestCase):
             [root],
         )
         gh = FakeGitHub(repos={"o/exists": node("o/exists")})
-        self.assertEqual(refresh_metadata(self.session, gh), {"checked": 2, "found": 1, "not_found": 1})
+        self.assertEqual(refresh_metadata(self.session, gh), {"checked": 2, "found": 1, "not_found": 1, "no_access": 0})
         self.assertEqual(self.repo("o/gone").gh_status, "not_found")
         self.assertEqual(refresh_metadata(self.session, gh)["checked"], 0)  # nothing left to fetch
 

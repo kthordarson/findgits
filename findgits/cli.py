@@ -12,7 +12,11 @@ from __future__ import annotations
 
 import argparse
 import os
+import platform
 import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from loguru import logger
@@ -32,6 +36,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="SQLite file or SQLAlchemy URL (env FINDGITS_DB, default: findgits.db)",
     )
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging")
+    p.add_argument(
+        "--log-file",
+        default=os.getenv("FINDGITS_LOG"),
+        metavar="FILE",
+        help="also write full debug logs (with tracebacks) to FILE, rotated at 5 MB (env FINDGITS_LOG)",
+    )
     sub = p.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("sync", help="fetch stars and lists from GitHub")
@@ -77,31 +87,74 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+VERBOSE_FORMAT = "<green>{time:HH:mm:ss.SSS}</green> <level>{level: <7}</level> <cyan>{name}:{function}:{line}</cyan> {message}"
+
+
+def setup_logging(verbose: bool, log_file: str | None) -> None:
     for stream in (sys.stdout, sys.stderr):  # Windows consoles default to cp1252
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     logger.remove()
-    logger.add(sys.stderr, level="DEBUG" if args.verbose else "INFO", format="<level>{level: <7}</level> {message}")
+    if verbose:
+        logger.add(sys.stderr, level="DEBUG", format=VERBOSE_FORMAT, backtrace=True, diagnose=False)
+    else:
+        logger.add(sys.stderr, level="INFO", format="<level>{level: <7}</level> {message}")
+    if log_file:
+        # diagnose=False: never dump local variables (they could include the token) into the file
+        logger.add(log_file, level="DEBUG", rotation="5 MB", retention=3, encoding="utf-8", backtrace=True, diagnose=False)
 
+
+def describe_db(db: str) -> str:
+    if "://" not in db:
+        return f"sqlite file {os.path.abspath(db)}"
+    from sqlalchemy.engine import make_url
+
+    return make_url(db).render_as_string(hide_password=True)
+
+
+@contextmanager
+def step(name: str) -> Iterator[None]:
+    """Log how long a step took, and which step was running when something failed."""
+    started = time.monotonic()
+    logger.debug(f"{name}: start")
+    try:
+        yield
+    except BaseException as e:
+        logger.debug(f"{name}: failed after {time.monotonic() - started:.1f}s ({type(e).__name__})")
+        raise
+    logger.debug(f"{name}: done in {time.monotonic() - started:.1f}s")
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    setup_logging(args.verbose, args.log_file)
+    logger.debug(f"findgits {args.command} | python {platform.python_version()} on {platform.platform()} | db: {describe_db(args.db)}")
+    logger.debug(f"arguments: {vars(args)}")
+    logger.debug(f"GitHub token: {'set' if get_token() else 'not set'}")
+
+    started = time.monotonic()
     Session = make_sessionmaker(args.db)
     try:
         with Session() as session:
             match args.command:
                 case "sync":
                     with GitHub.from_env() as gh:
-                        sync_stars(session, gh)
+                        with step("sync stars"):
+                            sync_stars(session, gh)
                         if not args.no_lists:
-                            sync_lists(session, gh)
+                            with step("sync lists"):
+                                sync_lists(session, gh)
                         if not args.no_metadata:
-                            refresh_metadata(session, gh)
+                            with step("refresh metadata"):
+                                refresh_metadata(session, gh)
                 case "scan":
-                    results = scan(args.paths, DEFAULT_EXCLUDES | set(args.exclude), not args.no_stats, args.workers)
-                    record_scan(session, results, [str(p) for p in args.paths], prune=args.prune)
+                    with step("scan folders"):
+                        results = scan(args.paths, DEFAULT_EXCLUDES | set(args.exclude), not args.no_stats, args.workers)
+                    with step("record scan"):
+                        record_scan(session, results, [str(p) for p in args.paths], prune=args.prune)
                     if not args.offline:
                         if get_token():
-                            with GitHub.from_env() as gh:
+                            with GitHub.from_env() as gh, step("refresh metadata"):
                                 refresh_metadata(session, gh)
                         else:
                             logger.warning("no GitHub token set: skipping metadata fetch (use --offline to silence)")
@@ -134,7 +187,13 @@ def main(argv: list[str] | None = None) -> int:
                     reports.print_stats(session, top=5)
     except GitHubError as e:
         logger.error(str(e))
+        logger.opt(exception=True).debug("GitHub error details")
         return 1
     except KeyboardInterrupt:
+        logger.warning("interrupted")
         return 130
+    except Exception:
+        logger.exception(f"unexpected error in {args.command!r}")
+        return 1
+    logger.debug(f"{args.command} finished in {time.monotonic() - started:.1f}s")
     return 0

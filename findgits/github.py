@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections import Counter
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
@@ -51,14 +52,10 @@ query($cursor: String, $first: Int!) {
 """
 )
 
+# Lists without their items: nesting items(first: 100) in a page of lists made GitHub time out (502).
 LISTS_QUERY = f"""
 query($cursor: String, $first: Int!) {{
-  viewer {{
-    lists(first: $first, after: $cursor) {{
-      pageInfo {{ hasNextPage endCursor }}
-      nodes {{ {LIST_FIELDS} items(first: 100) {{ {LIST_ITEMS} }} }}
-    }}
-  }}
+  viewer {{ lists(first: $first, after: $cursor) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ {LIST_FIELDS} }} }} }}
 }}
 """
 
@@ -75,6 +72,17 @@ class GitHubError(Exception):
 
 class GitHubTimeout(GitHubError):
     """502/503/504: GitHub gave up building the response (usually a query that is too heavy)."""
+
+
+# Repo.gh_status values for repos GitHub gave no data for
+NOT_FOUND = "not_found"
+NO_ACCESS = "no_access"
+
+
+def _error_text(errors: list[dict]) -> str:
+    """GraphQL errors as one message, repeats counted instead of listed."""
+    counts = Counter(e.get("message") or str(e) for e in errors)
+    return "; ".join(msg if n == 1 else f"{msg} (x{n})" for msg, n in counts.items())
 
 
 def get_token() -> str | None:
@@ -114,24 +122,35 @@ class GitHub:
 
     # --- transport -----------------------------------------------------------------
 
-    def _request(self, method: str, url: str, retry_gateway: bool = True, **kwargs) -> httpx.Response:
+    def _request(self, method: str, url: str, retry_gateway: bool = True, label: str = "", **kwargs) -> httpx.Response:
         """retry_gateway=False raises GitHubTimeout on the first 502/503/504 so the caller can
         retry with a smaller query instead of repeating the same one."""
+        what = f"{method} {url}" + (f" [{label}]" if label else "")
         for attempt in range(self.max_retries + 1):
+            logger.debug(f"-> {what}" + (f" (attempt {attempt + 1}/{self.max_retries + 1})" if attempt else ""))
+            started = time.monotonic()
             try:
                 r = self.client.request(method, url, **kwargs)
             except httpx.TransportError as e:
+                logger.debug(f"<- {what} failed after {time.monotonic() - started:.2f}s: {type(e).__name__}: {e}")
                 if attempt == self.max_retries:
                     raise GitHubError(f"network error: {e}") from e
+                logger.warning(f"network error on {what} ({type(e).__name__}), retrying in {2**attempt}s")
                 time.sleep(2**attempt)
                 continue
+            elapsed = time.monotonic() - started
+            logger.debug(f"<- {r.status_code} {what} in {elapsed:.2f}s, {len(r.content) / 1024:.1f} KB{self._quota(r)}")
             if r.status_code in (502, 503, 504):
                 if retry_gateway and attempt < self.max_retries:
+                    logger.warning(f"GitHub {r.status_code} on {what} after {elapsed:.1f}s, retrying in {2**attempt}s")
                     time.sleep(2**attempt)
                     continue
-                raise GitHubTimeout(f"GitHub {r.status_code} {r.reason_phrase} (GitHub timed out building the response)")
+                raise GitHubTimeout(
+                    f"GitHub {r.status_code} {r.reason_phrase} after {elapsed:.1f}s (GitHub timed out building the response)"
+                )
             if r.status_code in (403, 429):
                 wait = self._rate_limit_wait(r)
+                logger.debug(f"{r.status_code} headers: {self._headers_of_interest(r)} body: {r.text[:500]}")
                 if wait is not None and wait <= 60 and attempt < self.max_retries:
                     logger.warning(f"rate limited, waiting {wait:.0f}s")
                     time.sleep(wait)
@@ -139,10 +158,22 @@ class GitHub:
             if r.status_code == 401:
                 raise GitHubError("GitHub rejected the token (401)")
             if r.status_code >= 400:
+                logger.debug(f"error body: {r.text[:1000]}")
                 detail = r.reason_phrase if "html" in r.headers.get("content-type", "") else r.text[:300]
                 raise GitHubError(f"GitHub {r.status_code}: {detail}")
             return r
         raise GitHubError("retries exhausted")  # pragma: no cover
+
+    @staticmethod
+    def _quota(r: httpx.Response) -> str:
+        h = r.headers
+        if "x-ratelimit-remaining" not in h:
+            return ""
+        return f", {h.get('x-ratelimit-resource', 'api')} quota {h['x-ratelimit-remaining']}/{h.get('x-ratelimit-limit', '?')}"
+
+    @staticmethod
+    def _headers_of_interest(r: httpx.Response) -> dict:
+        return {k: v for k, v in r.headers.items() if k.startswith("x-ratelimit") or k in ("retry-after", "x-github-request-id")}
 
     @staticmethod
     def _rate_limit_wait(r: httpx.Response) -> float | None:
@@ -152,14 +183,25 @@ class GitHub:
             return max(0.0, float(reset) - time.time()) + 1
         return None
 
-    def graphql(self, query: str, variables: dict | None = None, allow_not_found: bool = False, retry_gateway: bool = True) -> dict:
-        body = self._request("POST", "/graphql", retry_gateway=retry_gateway, json={"query": query, "variables": variables or {}}).json()
+    def graphql_partial(
+        self, query: str, variables: dict | None = None, retry_gateway: bool = True, label: str = ""
+    ) -> tuple[dict, list[dict]]:
+        """Run a query and return (data, errors): GraphQL can answer with data and errors together."""
+        if variables:
+            logger.debug(f"graphql [{label}] variables: {variables}")
+        body = self._request(
+            "POST", "/graphql", retry_gateway=retry_gateway, label=label, json={"query": query, "variables": variables or {}}
+        ).json()
         errors = body.get("errors") or []
-        if allow_not_found:
-            errors = [e for e in errors if e.get("type") != "NOT_FOUND"]
         if errors:
-            raise GitHubError("; ".join(e.get("message", str(e)) for e in errors))
-        return body.get("data") or {}
+            logger.debug(f"graphql [{label}] returned {len(errors)} error(s): {json.dumps(errors)[:1500]}")
+        return body.get("data") or {}, errors
+
+    def graphql(self, query: str, variables: dict | None = None, retry_gateway: bool = True, label: str = "") -> dict:
+        data, errors = self.graphql_partial(query, variables, retry_gateway=retry_gateway, label=label)
+        if errors:
+            raise GitHubError(_error_text(errors))
+        return data
 
     def _paginate(
         self,
@@ -169,6 +211,7 @@ class GitHub:
         cursor: str | None = None,
         page_size: int = 50,
         min_page_size: int = 10,
+        label: str = "",
     ) -> Iterator[dict]:
         """Yield each page's connection object; path leads from data to the connection.
 
@@ -176,18 +219,29 @@ class GitHub:
         again at half the size (down to min_page_size), so nothing fetched so far is lost.
         """
         size = page_size
+        page = 0
         while True:
+            page += 1
             try:
-                data = self.graphql(query, {**(variables or {}), "cursor": cursor, "first": size}, retry_gateway=size <= min_page_size)
-            except GitHubTimeout:
+                data = self.graphql(
+                    query,
+                    {**(variables or {}), "cursor": cursor, "first": size},
+                    retry_gateway=size <= min_page_size,
+                    label=f"{label} p{page}",
+                )
+            except GitHubTimeout as e:
                 if size <= min_page_size:
+                    logger.error(f"[{label}] page {page} still times out at the minimum page size {size}: {e}")
                     raise
+                page -= 1
                 size = max(min_page_size, size // 2)
-                logger.warning(f"GitHub timed out, retrying with pages of {size}")
+                logger.warning(f"[{label}] GitHub timed out, retrying page with {size} per page")
                 continue
             conn = data
             for key in path:
                 conn = conn[key]
+            n = len(conn.get("edges") or conn.get("nodes") or [])
+            logger.debug(f"[{label}] page {page}: {n} items (page size {size}), more: {conn['pageInfo']['hasNextPage']}")
             yield conn
             if not conn["pageInfo"]["hasNextPage"]:
                 return
@@ -198,32 +252,33 @@ class GitHub:
     def starred(self) -> list[tuple[str, dict]]:
         """All starred repos as (starredAt, repo node), newest first."""
         result: list[tuple[str, dict]] = []
-        for page in self._paginate(STARS_QUERY, ["viewer", "starredRepositories"]):
+        for page in self._paginate(STARS_QUERY, ["viewer", "starredRepositories"], label="starredRepositories"):
             result.extend((e["starredAt"], e["node"]) for e in page["edges"])
             logger.info(f"fetched {len(result)}/{page['totalCount']} starred repos")
         return result
 
     def lists(self) -> list[dict]:
         """All of the viewer's star lists, each with a complete `items` list of {id, nameWithOwner}."""
-        result = []
-        for page in self._paginate(LISTS_QUERY, ["viewer", "lists"], page_size=25):
-            for lst in page["nodes"]:
-                items = lst.pop("items")
-                nodes = [n for n in items["nodes"] if n]
-                if items["pageInfo"]["hasNextPage"]:
-                    for more in self._paginate(
-                        LIST_ITEMS_QUERY, ["node", "items"], {"id": lst["id"]}, items["pageInfo"]["endCursor"], page_size=100
-                    ):
-                        nodes.extend(n for n in more["nodes"] if n)
-                lst["items"] = nodes
-                result.append(lst)
-        logger.info(f"fetched {len(result)} star lists")
+        result = [lst for page in self._paginate(LISTS_QUERY, ["viewer", "lists"], label="lists") for lst in page["nodes"]]
+        logger.info(f"fetched {len(result)} star lists, fetching their repos...")
+        for n, lst in enumerate(result, 1):
+            items: list[dict] = []
+            for page in self._paginate(LIST_ITEMS_QUERY, ["node", "items"], {"id": lst["id"]}, page_size=100, label=f"list {lst['name']}"):
+                items.extend(i for i in page["nodes"] if i)
+            lst["items"] = items
+            logger.debug(f"list {n}/{len(result)} {lst['name']!r}: {len(items)} repos")
+        logger.info(f"fetched {sum(len(lst['items']) for lst in result)} list memberships")
         return result
 
-    def repos(self, full_names: list[str], batch: int = 50) -> dict[str, dict | None]:
+    def repos(self, full_names: list[str], batch: int = 50) -> dict[str, dict | str]:
         """Metadata for many repos, `batch` per request (halved on GitHub timeouts).
-        Missing/inaccessible repos map to None."""
-        out: dict[str, dict | None] = {}
+
+        Each name maps to its repo node, or to a status string when GitHub has none for it:
+        NOT_FOUND (deleted, renamed away or private) or NO_ACCESS (the token may not read it,
+        e.g. an organization that blocks fine-grained tokens). One such repo does not fail the batch;
+        an error that is not about one repo (bad token, bad query) still raises.
+        """
+        out: dict[str, dict | str] = {}
         i, size, min_size = 0, batch, 5
         while i < len(full_names):
             chunk = full_names[i : i + size]
@@ -232,51 +287,72 @@ class GitHub:
                 owner, _, name = full_name.partition("/")
                 fields.append(f"r{n}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ ...RepoFields }}")
             try:
-                data = self.graphql(
-                    REPO_FIELDS + "query {\n" + "\n".join(fields) + "\n}", allow_not_found=True, retry_gateway=size <= min_size
+                data, errors = self.graphql_partial(
+                    REPO_FIELDS + "query {\n" + "\n".join(fields) + "\n}",
+                    retry_gateway=size <= min_size,
+                    label=f"repository x{len(chunk)} from #{i + 1}",
                 )
             except GitHubTimeout:
                 if size <= min_size:
                     raise
                 size = max(min_size, size // 2)
-                logger.warning(f"GitHub timed out, retrying with batches of {size}")
+                logger.warning(f"[repository batch] GitHub timed out, retrying with batches of {size}")
                 continue
+            per_repo: dict[str, dict] = {}
+            general = []
+            for e in errors:
+                alias = (e.get("path") or [None])[0]
+                if isinstance(alias, str) and alias.startswith("r") and alias[1:].isdigit() and int(alias[1:]) < len(chunk):
+                    per_repo[alias] = e
+                else:
+                    general.append(e)
+            if general:
+                raise GitHubError(_error_text(general))
             for n, full_name in enumerate(chunk):
-                out[full_name] = data.get(f"r{n}")
+                if node := data.get(f"r{n}"):
+                    out[full_name] = node
+                    continue
+                e = per_repo.get(f"r{n}", {})
+                out[full_name] = NOT_FOUND if e.get("type", "NOT_FOUND") == "NOT_FOUND" else NO_ACCESS
+                if e.get("type") not in (None, "NOT_FOUND"):
+                    logger.debug(f"no access to {full_name}: {e.get('type')} {e.get('message')}")
+            for status in (NOT_FOUND, NO_ACCESS):
+                if names := [name for name in chunk if out[name] == status]:
+                    logger.debug(f"{status} ({len(names)}): {', '.join(names)}")
             i += len(chunk)
             logger.info(f"fetched metadata for {i}/{len(full_names)} repos")
         return out
 
     def rate_limit(self) -> dict:
-        return self._request("GET", "/rate_limit").json()
+        return self._request("GET", "/rate_limit", label="rate_limit").json()
 
     # --- writes --------------------------------------------------------------------
 
     def create_list(self, name: str, description: str | None = None, is_private: bool = False) -> dict:
         q = f"mutation($i: CreateUserListInput!) {{ createUserList(input: $i) {{ list {{ {LIST_FIELDS} }} }} }}"
-        data = self.graphql(q, {"i": {"name": name, "description": description or "", "isPrivate": is_private}})
+        data = self.graphql(q, {"i": {"name": name, "description": description or "", "isPrivate": is_private}}, label="createUserList")
         return data["createUserList"]["list"]
 
     def update_list(self, list_id: str, name: str | None = None, description: str | None = None, is_private: bool | None = None) -> dict:
         fields = {"listId": list_id, "name": name, "description": description, "isPrivate": is_private}
         q = f"mutation($i: UpdateUserListInput!) {{ updateUserList(input: $i) {{ list {{ {LIST_FIELDS} }} }} }}"
-        data = self.graphql(q, {"i": {k: v for k, v in fields.items() if v is not None}})
+        data = self.graphql(q, {"i": {k: v for k, v in fields.items() if v is not None}}, label="updateUserList")
         return data["updateUserList"]["list"]
 
     def delete_list(self, list_id: str) -> None:
         q = "mutation($i: DeleteUserListInput!) { deleteUserList(input: $i) { clientMutationId } }"
-        self.graphql(q, {"i": {"listId": list_id}})
+        self.graphql(q, {"i": {"listId": list_id}}, label="deleteUserList")
 
     def set_item_lists(self, item_id: str, list_ids: list[str]) -> list[str]:
         """Make `list_ids` the complete set of lists the repo belongs to. Returns the resulting list ids."""
         q = "mutation($i: UpdateUserListsForItemInput!) { updateUserListsForItem(input: $i) { lists { id } } }"
-        data = self.graphql(q, {"i": {"itemId": item_id, "listIds": list_ids}})
+        data = self.graphql(q, {"i": {"itemId": item_id, "listIds": list_ids}}, label="updateUserListsForItem")
         return [lst["id"] for lst in data["updateUserListsForItem"]["lists"] or []]
 
     def set_star(self, item_id: str, starred: bool) -> None:
         op = "addStar" if starred else "removeStar"
         q = f"mutation($i: {op[0].upper() + op[1:]}Input!) {{ {op}(input: $i) {{ clientMutationId }} }}"
-        self.graphql(q, {"i": {"starrableId": item_id}})
+        self.graphql(q, {"i": {"starrableId": item_id}}, label=op)
 
 
 def repo_to_row(node: dict[str, Any]) -> dict[str, Any]:
