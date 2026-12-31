@@ -7,7 +7,7 @@ const state = {
   sort: { key: "starred_at", desc: true },
   collapsed: new Set(),
   selected: null,
-  picked: new Set(),      // repo ids ticked for bulk list assignment
+  picked: new Set(),      // repo ids ticked for bulk actions
   lastPicked: null,       // row (tr) last ticked: anchor for shift-click ranges
   bulkRunning: false,
 };
@@ -231,7 +231,7 @@ function render() {
   }
 }
 
-// ---------------------------------------------------------------- bulk list assignment
+// ---------------------------------------------------------------- bulk actions
 
 const canPick = (r) => r.host === "github.com";
 
@@ -269,6 +269,9 @@ function renderBulk(shown) {
   $("#bulk").hidden = !n;
   $("#bulk-count").textContent = `${n.toLocaleString()} selected` + (visible < n ? ` (${(n - visible).toLocaleString()} hidden by filters)` : "");
   $("#bulk-add").disabled = state.bulkRunning;
+  const starred = pickedStarred().length;
+  $("#bulk-unstar").disabled = state.bulkRunning || !starred;
+  $("#bulk-unstar").textContent = starred && starred < n ? `Unstar ${starred.toLocaleString()} starred` : "Unstar";
   const all = $("#pick-all");
   all.checked = visible > 0 && visible === pickable.length;
   all.indeterminate = visible > 0 && visible < pickable.length;
@@ -289,22 +292,21 @@ function openBulkDialog() {
 const bulkChoice = () => [...document.querySelectorAll("#bulk-lists input:checked")].map((i) => Number(i.value));
 
 // One request per repo: GitHub has no bulk call. Repos that fail stay selected so they can be retried.
-async function addPickedToLists(listIds) {
-  const ids = [...state.picked];
+// change(repo) sends the request and returns the fields to update on the repo, or null if there is nothing to do.
+async function runBulk(ids, progress, summarize, change) {
   let done = 0, failed = 0, inRow = 0, firstError = "";
   state.bulkRunning = true;
-  $("#bulk-add").disabled = $("#sync-btn").disabled = true;
+  $("#bulk-add").disabled = $("#bulk-unstar").disabled = $("#sync-btn").disabled = true;
   try {
     for (const id of ids) {
       const repo = state.repos.find((r) => r.id === id);
       if (!repo) continue;
-      if (listIds.every((l) => repo.list_ids.includes(l))) { done++; state.picked.delete(id); continue; }
-      setStatus(`Adding to lists: ${done + failed + 1} of ${ids.length}…`);
+      setStatus(`${progress}: ${done + failed + 1} of ${ids.length}…`);
       try {
-        const res = await api("PUT", `/api/repos/${id}/lists`, { list_ids: [...new Set([...repo.list_ids, ...listIds])] });
+        const fields = await change(repo);
         // look it up again: the repos may have been reloaded while waiting
         const current = state.repos.find((r) => r.id === id);
-        if (current) current.list_ids = res.list_ids;
+        if (current && fields) Object.assign(current, fields);
         state.picked.delete(id);
         done++; inRow = 0;
       } catch (e) {
@@ -321,11 +323,28 @@ async function addPickedToLists(listIds) {
     render();
   }
   if (state.selected != null && ids.includes(state.selected)) openDetail(state.selected);
-  if (failed) setStatus(`Added ${done} of ${ids.length} repos to lists. ${firstError}`, true);
-  else setStatus(`Added ${done} ${done === 1 ? "repo" : "repos"} to lists`);
+  if (failed) setStatus(`${summarize(`${done} of ${ids.length} repos`)}. ${firstError}`, true);
+  else setStatus(summarize(`${done} ${done === 1 ? "repo" : "repos"}`));
+}
+
+const addPickedToLists = (listIds) => runBulk([...state.picked], "Adding to lists", (n) => `Added ${n} to lists`, (repo) => (
+  listIds.every((l) => repo.list_ids.includes(l)) ? null
+    : api("PUT", `/api/repos/${repo.id}/lists`, { list_ids: [...new Set([...repo.list_ids, ...listIds])] })));
+
+const pickedStarred = () => state.repos.filter((r) => r.starred && state.picked.has(r.id));
+
+async function unstarPicked() {
+  const repos = pickedStarred(), n = repos.length;
+  if (!n) return;
+  const names = repos.slice(0, 10).map((r) => r.full_name).join("\n") + (n > 10 ? `\n… and ${(n - 10).toLocaleString()} more` : "");
+  if (!confirm(`Unstar ${n.toLocaleString()} ${n === 1 ? "repo" : "repos"} on GitHub?\n\n${names}`)) return;
+  await runBulk(repos.map((r) => r.id), "Unstarring", (count) => `Unstarred ${count}`,
+    (repo) => api("PUT", `/api/repos/${repo.id}/star`, { starred: false }));
+  api("GET", "/api/summary").then(renderSummary, () => {});  // the header count is cosmetic: ignore errors
 }
 
 $("#bulk-add").addEventListener("click", openBulkDialog);
+$("#bulk-unstar").addEventListener("click", unstarPicked);
 $("#bulk-clear").addEventListener("click", () => { clearPicked(); render(); });
 $("#bulk-lists").addEventListener("change", () => { $("#bulk-save").disabled = !bulkChoice().length; });
 $("#bulk-dialog").addEventListener("close", () => {

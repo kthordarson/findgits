@@ -47,7 +47,8 @@ python -m findgits sync          # attaches GitHub ids to lists so they become e
 - When grouping by owner, set a min and/or max number of repos per owner.
 - Sidebar views: all, starred, starred-but-unlisted, cloned, duplicate clones, and each list.
 - Click a repo for details, its local clones, and checkboxes to change its lists.
-- In any view, tick several repos (shift-click for a range) and add them all to one or more lists.
+- In any view, tick several repos (shift-click for a range) and add them all to one or more lists,
+  or unstar them all (asks for confirmation first).
 - Create, rename and delete lists; star or unstar repos.
 
 List and star edits go to GitHub first and are saved locally only if GitHub accepts them.
