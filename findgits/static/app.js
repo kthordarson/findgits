@@ -7,6 +7,9 @@ const state = {
   sort: { key: "starred_at", desc: true },
   collapsed: new Set(),
   selected: null,
+  picked: new Set(),      // repo ids ticked for bulk list assignment
+  lastPicked: null,       // row (tr) last ticked: anchor for shift-click ranges
+  bulkRunning: false,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -34,7 +37,7 @@ async function api(method, url, body) {
   const r = await fetch(url, opts);
   if (r.status === 204) return null;
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || `${r.status} ${r.statusText}`);
+  if (!r.ok) throw Object.assign(new Error(data.error || `${r.status} ${r.statusText}`), { status: r.status });
   return data;
 }
 
@@ -103,7 +106,7 @@ const VIEWS = [
 
 function renderSidebar() {
   const navItem = (key, label, n, extra) => el("li", {
-    class: state.view === key ? "active" : "", onclick: () => { state.view = key; renderSidebar(); render(); },
+    class: state.view === key ? "active" : "", onclick: () => { if (state.view !== key) clearPicked(); state.view = key; renderSidebar(); render(); },
   }, el("span", { class: "name", title: label }, label), extra, el("span", { class: "n" }, n));
 
   $("#views").replaceChildren(...VIEWS.map(([key, label, fn]) => navItem(key, label, state.repos.filter(fn).length)));
@@ -116,14 +119,16 @@ function renderSidebar() {
 
 // ---------------------------------------------------------------- filtering, sorting, grouping
 
+const viewFilter = () => (typeof state.view === "number"
+  ? (r) => r.list_ids.includes(state.view)
+  : VIEWS.find(([k]) => k === state.view)[2]);
+
 function filtered() {
   const q = $("#q").value.trim().toLowerCase();
   const starred = $("#f-starred").value, cloned = $("#f-cloned").value, lang = $("#f-lang").value;
   const dupes = $("#f-dupes").checked, hideArchived = $("#f-archived").checked;
-  const viewFn = typeof state.view === "number"
-    ? (r) => r.list_ids.includes(state.view)
-    : VIEWS.find(([k]) => k === state.view)[2];
-  return state.repos.filter((r) =>
+  const viewFn = viewFilter();
+  const repos = state.repos.filter((r) =>
     viewFn(r)
     && (!starred || r.starred === (starred === "yes"))
     && (!cloned || (r.clones > 0) === (cloned === "yes"))
@@ -132,6 +137,16 @@ function filtered() {
     && (!hideArchived || !r.archived)
     && (!q || r.full_name.toLowerCase().includes(q) || (r.description || "").toLowerCase().includes(q)
         || r.topics.some((t) => t.includes(q))));
+  return $("#group").value === "owner" ? filterByOwnerCount(repos) : repos;
+}
+
+// Counts what the other filters left over, so it matches the number shown on each owner group.
+function filterByOwnerCount(repos) {
+  const min = Number($("#f-min").value) || 0, max = Number($("#f-max").value) || Infinity;
+  if (!min && max === Infinity) return repos;
+  const counts = new Map();
+  for (const r of repos) counts.set(owner(r), (counts.get(owner(r)) || 0) + 1);
+  return repos.filter((r) => counts.get(owner(r)) >= min && counts.get(owner(r)) <= max);
 }
 
 function sortValue(r, key) {
@@ -169,6 +184,10 @@ function groupKeys(r, by) {
 
 function repoRow(r) {
   return el("tr", { class: "repo" + (state.selected === r.id ? " selected" : ""), "data-id": r.id, onclick: () => openDetail(r.id) },
+    el("td", { class: "c-sel", onclick: (e) => e.stopPropagation() },
+      el("input", { type: "checkbox", checked: state.picked.has(r.id), "aria-label": `Select ${r.full_name}`,
+        disabled: !canPick(r), title: canPick(r) ? "" : "Not on GitHub, so it can't be in a star list",
+        onclick: (e) => pick(e.target.closest("tr"), e.target.checked, e.shiftKey) })),
     el("td", { class: "c-star" }, r.starred ? "★" : ""),
     el("td", { class: "name", title: r.full_name },
       el("a", { href: r.url, target: "_blank", rel: "noopener", onclick: (e) => e.stopPropagation() }, r.full_name),
@@ -188,6 +207,7 @@ function repoRow(r) {
 function render() {
   const repos = sortRepos(filtered());
   const by = $("#group").value;
+  $("#owner-count").hidden = by !== "owner";
   const body = document.createDocumentFragment();
   if (!by) {
     for (const r of repos) body.append(repoRow(r));
@@ -198,17 +218,123 @@ function render() {
     for (const name of names) {
       const items = groups.get(name), key = by + ":" + name, closed = state.collapsed.has(key);
       body.append(el("tr", { class: "group", onclick: () => { closed ? state.collapsed.delete(key) : state.collapsed.add(key); render(); } },
-        el("td", { colSpan: 8 }, closed ? "▸ " : "▾ ", name, " ", el("span", { class: "n" }, `(${items.length})`))));
+        el("td", { colSpan: 9 }, closed ? "▸ " : "▾ ", name, " ", el("span", { class: "n" }, `(${items.length})`))));
       if (!closed) for (const r of items) body.append(repoRow(r));
     }
   }
   $("#repos tbody").replaceChildren(body);
+  renderBulk(repos);
   $("#count").textContent = `${repos.length.toLocaleString()} of ${state.repos.length.toLocaleString()} repos`;
   for (const th of document.querySelectorAll("th[data-sort]")) {
     th.classList.toggle("sorted", th.dataset.sort === state.sort.key);
     th.classList.toggle("desc", th.dataset.sort === state.sort.key && state.sort.desc);
   }
 }
+
+// ---------------------------------------------------------------- bulk list assignment
+
+const canPick = (r) => r.host === "github.com";
+
+function clearPicked() {
+  state.picked.clear();
+  state.lastPicked = null;
+}
+
+// Shift-click applies the new state to every row between the previous click and this one.
+function pick(row, on, range) {
+  const rows = [...document.querySelectorAll("tr.repo")];
+  // after a re-render the anchor row is gone: use the new row of the same repo
+  const from = range && state.lastPicked
+    ? rows.findIndex((tr) => (state.lastPicked.isConnected ? tr === state.lastPicked : tr.dataset.id === state.lastPicked.dataset.id)) : -1;
+  const to = rows.indexOf(row);
+  const [lo, hi] = from < 0 ? [to, to] : [Math.min(from, to), Math.max(from, to)];
+  for (const tr of rows.slice(lo, hi + 1)) {
+    if (tr.querySelector(".c-sel input").disabled) continue;
+    const id = Number(tr.dataset.id);
+    on ? state.picked.add(id) : state.picked.delete(id);
+  }
+  // grouped by list, one repo can have several rows
+  for (const tr of rows) tr.querySelector(".c-sel input").checked = state.picked.has(Number(tr.dataset.id));
+  state.lastPicked = row;
+  renderBulk(filtered());
+}
+
+function renderBulk(shown) {
+  // drop repos that have left this view, e.g. got a list while in "not in a list"
+  const inView = new Set(state.repos.filter(viewFilter()).map((r) => r.id));
+  for (const id of state.picked) if (!inView.has(id)) state.picked.delete(id);
+
+  const pickable = shown.filter(canPick);
+  const n = state.picked.size, visible = pickable.filter((r) => state.picked.has(r.id)).length;
+  $("#bulk").hidden = !n;
+  $("#bulk-count").textContent = `${n.toLocaleString()} selected` + (visible < n ? ` (${(n - visible).toLocaleString()} hidden by filters)` : "");
+  $("#bulk-add").disabled = state.bulkRunning;
+  const all = $("#pick-all");
+  all.checked = visible > 0 && visible === pickable.length;
+  all.indeterminate = visible > 0 && visible < pickable.length;
+}
+
+function openBulkDialog() {
+  const n = state.picked.size;
+  $("#bulk-dialog-title").textContent = `Add ${n.toLocaleString()} ${n === 1 ? "repo" : "repos"} to lists`;
+  $("#bulk-lists").replaceChildren(...(state.lists.length
+    ? state.lists.map((l) => el("label", { class: "check" },
+      el("input", { type: "checkbox", value: l.id, disabled: !l.synced }), l.name, l.synced ? null : " (run sync first)"))
+    : [el("div", { class: "muted" }, "No lists yet. Create one with + in the sidebar.")]));
+  $("#bulk-save").disabled = true;
+  $("#bulk-dialog").returnValue = "";
+  $("#bulk-dialog").showModal();
+}
+
+const bulkChoice = () => [...document.querySelectorAll("#bulk-lists input:checked")].map((i) => Number(i.value));
+
+// One request per repo: GitHub has no bulk call. Repos that fail stay selected so they can be retried.
+async function addPickedToLists(listIds) {
+  const ids = [...state.picked];
+  let done = 0, failed = 0, inRow = 0, firstError = "";
+  state.bulkRunning = true;
+  $("#bulk-add").disabled = $("#sync-btn").disabled = true;
+  try {
+    for (const id of ids) {
+      const repo = state.repos.find((r) => r.id === id);
+      if (!repo) continue;
+      if (listIds.every((l) => repo.list_ids.includes(l))) { done++; state.picked.delete(id); continue; }
+      setStatus(`Adding to lists: ${done + failed + 1} of ${ids.length}…`);
+      try {
+        const res = await api("PUT", `/api/repos/${id}/lists`, { list_ids: [...new Set([...repo.list_ids, ...listIds])] });
+        // look it up again: the repos may have been reloaded while waiting
+        const current = state.repos.find((r) => r.id === id);
+        if (current) current.list_ids = res.list_ids;
+        state.picked.delete(id);
+        done++; inRow = 0;
+      } catch (e) {
+        firstError ||= `${repo.full_name}: ${e.message}`;
+        failed++;
+        // 409 is about this one repo (no GitHub id yet); anything else three times is likely the token or network
+        if (e.status !== 409 && ++inRow === 3) break;
+      }
+    }
+  } finally {
+    state.bulkRunning = false;
+    $("#sync-btn").disabled = false;
+    recountLists();
+    render();
+  }
+  if (state.selected != null && ids.includes(state.selected)) openDetail(state.selected);
+  if (failed) setStatus(`Added ${done} of ${ids.length} repos to lists. ${firstError}`, true);
+  else setStatus(`Added ${done} ${done === 1 ? "repo" : "repos"} to lists`);
+}
+
+$("#bulk-add").addEventListener("click", openBulkDialog);
+$("#bulk-clear").addEventListener("click", () => { clearPicked(); render(); });
+$("#bulk-lists").addEventListener("change", () => { $("#bulk-save").disabled = !bulkChoice().length; });
+$("#bulk-dialog").addEventListener("close", () => {
+  if ($("#bulk-dialog").returnValue === "save" && bulkChoice().length) addPickedToLists(bulkChoice());
+});
+$("#pick-all").addEventListener("change", (e) => {
+  for (const r of filtered().filter(canPick)) e.target.checked ? state.picked.add(r.id) : state.picked.delete(r.id);
+  render();
+});
 
 // ---------------------------------------------------------------- detail panel
 
@@ -327,7 +453,9 @@ $("#list-delete").addEventListener("click", async () => {
 // ---------------------------------------------------------------- wiring
 
 let searchTimer;
-$("#q").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(render, 120); });
+for (const id of ["#q", "#f-min", "#f-max"]) {
+  $(id).addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(render, 120); });
+}
 for (const id of ["#f-starred", "#f-cloned", "#f-lang", "#group", "#f-dupes", "#f-archived"]) $(id).addEventListener("change", render);
 
 for (const th of document.querySelectorAll("th[data-sort]")) {
@@ -353,7 +481,7 @@ $("#sync-btn").addEventListener("click", async () => {
 document.addEventListener("keydown", (e) => {
   if (e.key === "/" && document.activeElement.tagName !== "INPUT" && document.activeElement.tagName !== "TEXTAREA") {
     e.preventDefault(); $("#q").focus();
-  } else if (e.key === "Escape" && !$("#detail").hidden && !$("#list-dialog").open) closeDetail();
+  } else if (e.key === "Escape" && !$("#detail").hidden && !document.querySelector("dialog[open]")) closeDetail();
 });
 
 loadAll()

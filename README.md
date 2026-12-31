@@ -10,9 +10,9 @@ pip install -e .            # or: pip install sqlalchemy httpx flask loguru
 export FINDGITSTOKEN=ghp_…  # or GITHUB_TOKEN
 ```
 
-Editing lists or starring/unstarring needs a token that may write your starring data
-(fine-grained: "Starring" read & write). If the token is missing a permission, the UI shows
-GitHub's error, which names it.
+Editing star lists needs a **classic** token with the `user` scope; GitHub refuses fine-grained
+tokens (`github_pat_…`) for this. Starring/unstarring needs `public_repo` (`repo` to include private
+repos). Restart `findgits web` after changing the token.
 
 ## Usage
 
@@ -44,8 +44,10 @@ python -m findgits sync          # attaches GitHub ids to lists so they become e
 
 - Sort by any column, filter by text / starred / cloned / language / duplicates / archived,
   and group by list, language, owner, clone status or push year.
+- When grouping by owner, set a min and/or max number of repos per owner.
 - Sidebar views: all, starred, starred-but-unlisted, cloned, duplicate clones, and each list.
 - Click a repo for details, its local clones, and checkboxes to change its lists.
+- In any view, tick several repos (shift-click for a range) and add them all to one or more lists.
 - Create, rename and delete lists; star or unstar repos.
 
 List and star edits go to GitHub first and are saved locally only if GitHub accepts them.

@@ -140,6 +140,15 @@ class PaginationTest(unittest.TestCase):
         self.assertNotIsInstance(ctx.exception, GitHubTimeout)
         self.assertEqual(len(calls), 1)
 
+    def test_refused_list_edit_says_which_token_to_use(self, _sleep):
+        error = {"type": "FORBIDDEN", "message": "Resource not accessible by personal access token"}
+        gh = client(lambda request: httpx.Response(200, json={"data": None, "errors": [error]}))
+        with self.assertRaisesRegex(GitHubError, "not accessible.*classic token"):
+            gh.set_item_lists("R_1", ["L_1"])
+        with self.assertRaises(GitHubError) as ctx:
+            gh.set_star("R_1", True)
+        self.assertNotIn("classic token", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

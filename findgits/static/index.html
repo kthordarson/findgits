@@ -41,17 +41,28 @@
           <option value="owner">owner</option><option value="cloned">clone status</option><option value="year">last push year</option>
         </select>
       </label>
+      <span id="owner-count" class="range" role="group" aria-label="Repos per owner" title="Only owners with this many repos in the current view" hidden>
+        Repos per owner
+        <input id="f-min" type="number" min="1" step="1" placeholder="min" aria-label="Minimum repos per owner"> –
+        <input id="f-max" type="number" min="1" step="1" placeholder="max" aria-label="Maximum repos per owner">
+      </span>
       <label class="check"><input id="f-dupes" type="checkbox"> duplicates only</label>
       <label class="check"><input id="f-archived" type="checkbox"> hide archived</label>
       <span id="count" class="count"></span>
     </div>
+    <div id="bulk" class="toolbar bulk" hidden>
+      <b id="bulk-count"></b>
+      <button id="bulk-add" type="button" class="primary">Add to lists…</button>
+      <button id="bulk-clear" type="button">Clear selection</button>
+    </div>
     <div class="table-wrap">
       <table id="repos">
         <colgroup>
-          <col style="width:28px"><col style="width:26%"><col><col style="width:110px">
+          <col class="c-sel" style="width:30px"><col style="width:28px"><col style="width:26%"><col><col style="width:110px">
           <col style="width:72px"><col style="width:18%"><col style="width:96px"><col style="width:92px">
         </colgroup>
         <thead><tr>
+          <th class="c-sel"><input id="pick-all" type="checkbox" title="Select all shown" aria-label="Select all shown repos"></th>
           <th data-sort="starred" class="c-star" title="Starred">★</th>
           <th data-sort="full_name">Repository</th>
           <th data-sort="description" class="c-desc">Description</th>
@@ -80,6 +91,18 @@
       <span class="spacer"></span>
       <button value="cancel" formnovalidate>Cancel</button>
       <button value="save" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="bulk-dialog">
+  <form method="dialog" id="bulk-form">
+    <h2 id="bulk-dialog-title"></h2>
+    <div id="bulk-lists" class="list-checks"></div>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button value="cancel">Cancel</button>
+      <button id="bulk-save" value="save" class="primary">Add</button>
     </div>
   </form>
 </dialog>

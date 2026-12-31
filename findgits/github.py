@@ -1,7 +1,7 @@
 """GitHub GraphQL client: starred repos, star lists, repo metadata, and list/star mutations.
 
-Token: FINDGITSTOKEN or GITHUB_TOKEN. Editing lists or stars needs a token allowed to write
-your starring data (fine-grained: "Starring: read and write").
+Token: FINDGITSTOKEN or GITHUB_TOKEN. Editing star lists needs a classic token with the "user"
+scope; fine-grained tokens are refused. Starring needs "public_repo" ("repo" for private repos).
 """
 
 from __future__ import annotations
@@ -77,6 +77,8 @@ class GitHubTimeout(GitHubError):
 # Repo.gh_status values for repos GitHub gave no data for
 NOT_FOUND = "not_found"
 NO_ACCESS = "no_access"
+LIST_MUTATIONS = {"createUserList", "updateUserList", "deleteUserList", "updateUserListsForItem"}
+LIST_TOKEN_HINT = 'to edit star lists, use a classic token with the "user" scope, then restart findgits'
 
 
 def _error_text(errors: list[dict]) -> str:
@@ -92,17 +94,7 @@ def get_token() -> str | None:
 class GitHub:
     def __init__(self, token: str, timeout: float = 60.0, max_retries: int = 3, transport: httpx.BaseTransport | None = None):
         self.max_retries = max_retries
-        self.client = httpx.Client(
-            base_url=API,
-            timeout=timeout,
-            transport=transport,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
-                "User-Agent": "findgits",
-            },
-        )
+        self.client = httpx.Client(base_url=API, timeout=timeout, transport=transport, headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "findgits",},)
 
     @classmethod
     def from_env(cls) -> GitHub:
@@ -132,7 +124,7 @@ class GitHub:
             try:
                 r = self.client.request(method, url, **kwargs)
             except httpx.TransportError as e:
-                logger.debug(f"<- {what} failed after {time.monotonic() - started:.2f}s: {type(e).__name__}: {e}")
+                logger.warning(f"<- {what} failed after {time.monotonic() - started:.2f}s: {type(e).__name__}: {e}")
                 if attempt == self.max_retries:
                     raise GitHubError(f"network error: {e}") from e
                 logger.warning(f"network error on {what} ({type(e).__name__}), retrying in {2**attempt}s")
@@ -145,12 +137,10 @@ class GitHub:
                     logger.warning(f"GitHub {r.status_code} on {what} after {elapsed:.1f}s, retrying in {2**attempt}s")
                     time.sleep(2**attempt)
                     continue
-                raise GitHubTimeout(
-                    f"GitHub {r.status_code} {r.reason_phrase} after {elapsed:.1f}s (GitHub timed out building the response)"
-                )
+                raise GitHubTimeout(f"GitHub {r.status_code} {r.reason_phrase} after {elapsed:.1f}s (GitHub timed out building the response)")
             if r.status_code in (403, 429):
                 wait = self._rate_limit_wait(r)
-                logger.debug(f"{r.status_code} headers: {self._headers_of_interest(r)} body: {r.text[:500]}")
+                logger.warning(f"{r.status_code} headers: {self._headers_of_interest(r)} body: {r.text[:500]}")
                 if wait is not None and wait <= 60 and attempt < self.max_retries:
                     logger.warning(f"rate limited, waiting {wait:.0f}s")
                     time.sleep(wait)
@@ -158,7 +148,7 @@ class GitHub:
             if r.status_code == 401:
                 raise GitHubError("GitHub rejected the token (401)")
             if r.status_code >= 400:
-                logger.debug(f"error body: {r.text[:1000]}")
+                logger.warning(f"error body: {r.text[:1000]}")
                 detail = r.reason_phrase if "html" in r.headers.get("content-type", "") else r.text[:300]
                 raise GitHubError(f"GitHub {r.status_code}: {detail}")
             return r
@@ -183,24 +173,23 @@ class GitHub:
             return max(0.0, float(reset) - time.time()) + 1
         return None
 
-    def graphql_partial(
-        self, query: str, variables: dict | None = None, retry_gateway: bool = True, label: str = ""
-    ) -> tuple[dict, list[dict]]:
+    def graphql_partial(self, query: str, variables: dict | None = None, retry_gateway: bool = True, label: str = "") -> tuple[dict, list[dict]]:
         """Run a query and return (data, errors): GraphQL can answer with data and errors together."""
         if variables:
             logger.debug(f"graphql [{label}] variables: {variables}")
-        body = self._request(
-            "POST", "/graphql", retry_gateway=retry_gateway, label=label, json={"query": query, "variables": variables or {}}
-        ).json()
+        body = self._request("POST", "/graphql", retry_gateway=retry_gateway, label=label, json={"query": query, "variables": variables or {}}).json()
         errors = body.get("errors") or []
         if errors:
-            logger.debug(f"graphql [{label}] returned {len(errors)} error(s): {json.dumps(errors)[:1500]}")
+            logger.warning(f"graphql [{label}] returned {len(errors)} error(s): {json.dumps(errors)[:1500]}")
         return body.get("data") or {}, errors
 
     def graphql(self, query: str, variables: dict | None = None, retry_gateway: bool = True, label: str = "") -> dict:
         data, errors = self.graphql_partial(query, variables, retry_gateway=retry_gateway, label=label)
         if errors:
-            raise GitHubError(_error_text(errors))
+            msg = _error_text(errors)
+            if label in LIST_MUTATIONS and "not accessible by personal access token" in msg:
+                msg = f"{msg} ({LIST_TOKEN_HINT})"
+            raise GitHubError(msg)
         return data
 
     def _paginate(
@@ -223,12 +212,7 @@ class GitHub:
         while True:
             page += 1
             try:
-                data = self.graphql(
-                    query,
-                    {**(variables or {}), "cursor": cursor, "first": size},
-                    retry_gateway=size <= min_page_size,
-                    label=f"{label} p{page}",
-                )
+                data = self.graphql(query, {**(variables or {}), "cursor": cursor, "first": size}, retry_gateway=size <= min_page_size, label=f"{label} p{page}",)
             except GitHubTimeout as e:
                 if size <= min_page_size:
                     logger.error(f"[{label}] page {page} still times out at the minimum page size {size}: {e}")
