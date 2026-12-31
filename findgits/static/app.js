@@ -176,13 +176,18 @@ function sortRepos(repos) {
   });
 }
 
+const yearOf = (date) => (date ? date.slice(0, 4) : "(unknown)");
+
 function groupKeys(r, by) {
   switch (by) {
     case "list": return r.list_ids.length ? r.list_ids.map((id) => state.listById.get(id)?.name ?? "?") : ["(no list)"];
     case "language": return [r.language || "(none)"];
     case "owner": return [owner(r)];
     case "cloned": return [r.clones > 1 ? "Duplicate clones" : r.clones === 1 ? "Cloned" : "Not cloned"];
-    case "year": return [r.pushed_at ? r.pushed_at.slice(0, 4) : "(unknown)"];
+    case "year": return [yearOf(r.pushed_at)];
+    case "updated": return [yearOf(r.updated_at)];
+    case "created": return [yearOf(r.created_at)];
+    case "starred": return [r.starred ? yearOf(r.starred_at) : "(not starred)"];
     default: return [""];
   }
 }
