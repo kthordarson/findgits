@@ -2,6 +2,7 @@
 
 findgits sync                 fetch stars + lists from GitHub, fill in missing metadata
 findgits scan PATH [PATH..]   find local git checkouts, link them to repos, flag duplicates
+findgits check                compare clones with GitHub: ahead/behind, age, branches
 findgits refresh              re-fetch GitHub metadata (missing, or older than --max-age hours)
 findgits stats | dupes | lists | dates | ratelimit
 findgits web                  start the web UI
@@ -22,6 +23,7 @@ from pathlib import Path
 from loguru import logger
 
 from . import reports
+from .clonecheck import check_clones, refresh_parents
 from .github import GitHub, GitHubError, get_token
 from .models import make_sessionmaker
 from .scanner import DEFAULT_EXCLUDES, scan
@@ -55,6 +57,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--offline", action="store_true", help="do not fetch GitHub metadata for newly found repos")
     s.add_argument("--prune", action="store_true", help="delete clones that no longer exist instead of flagging them")
     s.add_argument("--workers", type=int, default=8, help="threads for folder stats (default 8)")
+
+    s = sub.add_parser("check", help="compare known clones with GitHub (nothing is fetched into them)")
+    s.add_argument("--offline", action="store_true", help="compare with the last git fetch instead of GitHub")
 
     s = sub.add_parser("refresh", help="re-fetch GitHub metadata")
     s.add_argument(
@@ -147,21 +152,36 @@ def main(argv: list[str] | None = None) -> int:
                         if not args.no_metadata:
                             with step("refresh metadata"):
                                 refresh_metadata(session, gh)
+                                refresh_parents(session, gh)
                 case "scan":
                     with step("scan folders"):
                         results = scan(args.paths, DEFAULT_EXCLUDES | set(args.exclude), not args.no_stats, args.workers)
                     with step("record scan"):
                         record_scan(session, results, [str(p) for p in args.paths], prune=args.prune)
-                    if not args.offline:
-                        if get_token():
-                            with GitHub.from_env() as gh, step("refresh metadata"):
-                                refresh_metadata(session, gh)
-                        else:
+                    scanned = [r.path for r in results]
+                    if args.offline or not get_token():
+                        if not args.offline:
                             logger.warning("no GitHub token set: skipping metadata fetch (use --offline to silence)")
+                        with step("check clones"):
+                            check_clones(session, None, paths=scanned, workers=args.workers)
+                    else:
+                        with GitHub.from_env() as gh:
+                            with step("refresh metadata"):
+                                refresh_metadata(session, gh)
+                                refresh_parents(session, gh)
+                            with step("check clones"):
+                                check_clones(session, gh, paths=scanned, workers=args.workers)
                     reports.print_dupes(session)
+                case "check":
+                    if args.offline:
+                        check_clones(session, None)
+                    else:
+                        with GitHub.from_env() as gh:
+                            check_clones(session, gh)
                 case "refresh":
                     with GitHub.from_env() as gh:
                         refresh_metadata(session, gh, args.max_age, only_missing=args.max_age is None)
+                        refresh_parents(session, gh)
                 case "stats":
                     reports.print_stats(session, args.top)
                 case "dupes":

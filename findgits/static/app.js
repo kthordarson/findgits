@@ -61,6 +61,11 @@ const fmtSize = (n) => {
   return (i ? n.toFixed(1) : n) + u[i];
 };
 const fmtDate = (s) => (s ? s.slice(0, 10) : "");
+const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
+// Repo data comes from strangers: only link to web pages, never to javascript: and the like.
+const link = (url, text = url) => (!url ? null : /^https?:\/\//i.test(url)
+  ? el("a", { href: url, target: "_blank", rel: "noopener", onclick: (e) => e.stopPropagation() }, text) : text);
+const githubLink = (fullName) => fullName && link(`https://github.com/${fullName}`, fullName);
 const owner = (r) => r.full_name.split("/")[0];
 
 // ---------------------------------------------------------------- loading
@@ -81,7 +86,7 @@ function renderSummary(s) {
   $("#summary").replaceChildren(
     item("repos", s.repos), item("starred", s.starred), item("lists", s.lists),
     item("cloned", s.cloned_repos), item("duplicates", s.dupes),
-    s.no_metadata ? item("without metadata", s.no_metadata) : null,
+    ...(s.no_metadata ? [item("without metadata", s.no_metadata)] : []),
   );
 }
 
@@ -152,12 +157,10 @@ function filterByOwnerCount(repos) {
 }
 
 function sortValue(r, key) {
-  switch (key) {
-    case "lists": return r.list_ids.length;
-    case "starred": return r.starred ? 1 : 0;
-    case "full_name": case "description": case "language": return (r[key] || "").toLowerCase();
-    default: return r[key] ?? "";
-  }
+  const column = COLUMNS.find((c) => c.key === key);
+  const v = column.sort ? column.sort(r) : r[key];
+  if (typeof v === "boolean") return v ? 1 : 0;
+  return typeof v === "string" ? v.toLowerCase() : v ?? "";
 }
 
 function sortRepos(repos) {
@@ -182,49 +185,225 @@ function groupKeys(r, by) {
   }
 }
 
+// ---------------------------------------------------------------- clone status
+
+const SYNC_STATES = {  // most urgent first, also the sort order
+  diverged: "diverged", behind: "behind", ahead: "ahead", local_only: "not on remote", unknown: "unknown", up_to_date: "up to date",
+};
+const SYNC_ORDER = Object.keys(SYNC_STATES);
+
+// c: a repo, a clone or a branch. Counts can be missing when git and GitHub cannot tell how many.
+function syncBadge(c) {
+  const state = c.sync_state ?? c.state;
+  if (!state) return null;
+  const counts = [c.behind && `↓${c.behind.toLocaleString()}`, c.ahead && `↑${c.ahead.toLocaleString()}`].filter(Boolean).join(" ");
+  return el("span", { class: `sync ${state}`, title: syncTitle(c, state) }, counts || SYNC_STATES[state]);
+}
+
+function syncTitle(c, state) {
+  const parts = [SYNC_STATES[state]];
+  if (c.behind) parts.push(`the remote has ${plural(c.behind, "commit")} the clone lacks`);
+  if (c.ahead) parts.push(`the clone has ${plural(c.ahead, "commit")} the remote lacks`);
+  if (c.compared_live != null) parts.push(c.compared_live ? "compared with GitHub" : "compared with the last fetch");
+  return parts.join(", ");
+}
+
+function fmtDuration(seconds) {
+  const units = [["y", 31557600], ["mo", 2629800], ["d", 86400], ["h", 3600], ["min", 60]];
+  const [unit, size] = units.find(([, n]) => seconds >= n) ?? ["s", 1];
+  return `${Math.floor(seconds / size)} ${unit}`;
+}
+// positive = the remote's newest commit is newer than the clone's
+const fmtAgeDiff = (s) => (s == null ? "" : s === 0 ? "same" : `${fmtDuration(Math.abs(s))} ${s > 0 ? "older" : "newer"}`);
+
+// ---------------------------------------------------------------- columns
+
+// type: text (default), num, date, bool or list; sets alignment, formatting and the first sort direction.
+// cell: custom content; sort: custom sort value; width in px, the elastic column takes what is left.
+const COLUMN_GROUPS = [
+  ["Repository", [
+    { key: "starred", label: "Starred", head: "★", type: "bool", width: 28, class: "c-star", on: true, cell: (r) => (r.starred ? "★" : "") },
+    { key: "full_name", label: "Repository", width: 280, class: "name", on: true, locked: true, cell: nameCell },
+    { key: "description", label: "Description", width: 200, class: "c-desc", on: true },
+    { key: "language", label: "Language", width: 110, on: true },
+    { key: "stars", label: "Stars", type: "num", width: 72, on: true },
+    { key: "lists", label: "Lists", type: "list", width: 190, class: "lists", on: true, sort: (r) => r.list_ids.length,
+      cell: (r) => r.list_ids.map((id) => el("span", { class: "chip" }, state.listById.get(id)?.name ?? "?")) },
+    { key: "topics", label: "Topics", width: 220, sort: (r) => r.topics.join(), cell: (r) => r.topics.map((t) => el("span", { class: "chip" }, t)) },
+    { key: "license", label: "License", width: 110 },
+    { key: "homepage", label: "Homepage", width: 200, cell: (r) => link(r.homepage) },
+    { key: "open_issues", label: "Open issues", type: "num", width: 100 },
+    { key: "size_kb", label: "Size on GitHub", type: "num", width: 120, cell: (r) => (r.size_kb == null ? "" : fmtSize(r.size_kb * 1024)) },
+    { key: "default_branch", label: "Default branch", width: 120 },
+    { key: "pushed_at", label: "Pushed", type: "date", on: true },
+    { key: "updated_at", label: "Updated", type: "date" },
+    { key: "created_at", label: "Created", type: "date" },
+    { key: "starred_at", label: "Starred on", type: "date", width: 100 },
+    { key: "archived", label: "Archived", type: "bool" },
+    { key: "private", label: "Private", type: "bool" },
+    { key: "template", label: "Template", type: "bool" },
+  ]],
+  ["Local clone", [
+    { key: "clones", label: "Local clones", head: "Local", type: "num", width: 96, on: true,
+      cell: (r) => (r.clones ? [r.clones > 1 ? el("span", { class: "flag dupe" }, `${r.clones}×`) : "", " ", fmtSize(r.clone_size)] : "") },
+    { key: "sync_state", label: "Sync status", head: "Sync", width: 110, on: true, cell: syncBadge,
+      sort: (r) => (r.sync_state ? String(SYNC_ORDER.indexOf(r.sync_state)) : null) },
+    { key: "age_diff", label: "Age vs remote", type: "num", width: 120, on: true, cell: (r) => fmtAgeDiff(r.age_diff) },
+    { key: "behind", label: "Commits behind", head: "Behind", type: "num", width: 80 },
+    { key: "ahead", label: "Commits ahead", head: "Ahead", type: "num", width: 80 },
+    { key: "local_branch", label: "Checked out branch", width: 160 },
+    { key: "remote_branch", label: "Compared with branch", width: 180 },
+    { key: "local_branches", label: "Local branches", type: "num", width: 120 },
+    { key: "remote_branches", label: "Remote branches", type: "num", width: 130 },
+    { key: "local_commit_at", label: "Local commit", type: "date", width: 110 },
+    { key: "remote_commit_at", label: "Remote commit", type: "date", width: 120 },
+    { key: "last_fetch_at", label: "Last fetch", type: "date" },
+    { key: "checked_at", label: "Clone checked", type: "date", width: 115 },
+  ]],
+  ["Forks", [
+    { key: "forks", label: "Forks", type: "num", width: 72 },
+    { key: "fork", label: "Is a fork", type: "bool" },
+    { key: "parent", label: "Forked from", width: 220, cell: (r) => githubLink(r.parent) },
+    { key: "parent_stars", label: "Parent stars", type: "num", width: 105 },
+    { key: "parent_pushed_at", label: "Parent pushed", type: "date", width: 115 },
+  ]],
+  ["Internal", [
+    { key: "host", label: "Host", width: 130 },
+    { key: "url", label: "URL", width: 280, cell: (r) => link(r.url) },
+    { key: "gh_status", label: "GitHub status", width: 110 },
+    { key: "fetched_at", label: "Metadata fetched", type: "date", width: 135 },
+    { key: "first_seen", label: "First seen", type: "date" },
+    { key: "id", label: "Id", type: "num", width: 60 },
+    { key: "key", label: "Key", width: 280 },
+    { key: "node_id", label: "GitHub id", width: 180 },
+  ]],
+];
+const COLUMNS = COLUMN_GROUPS.flatMap(([, columns]) => columns);
+const CHECKBOX_WIDTH = 30, DEFAULT_WIDTH = 92;
+const COLUMNS_STORAGE = "findgits.columns";
+const defaultColumns = () => new Set(COLUMNS.filter((c) => c.on).map((c) => c.key));
+let shownColumns = loadColumns();
+
+function loadColumns() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(COLUMNS_STORAGE));
+    if (Array.isArray(saved)) return new Set(COLUMNS.filter((c) => c.locked || saved.includes(c.key)).map((c) => c.key));
+  } catch { /* unreadable, or storage blocked */ }
+  return defaultColumns();
+}
+
+const visibleColumns = () => COLUMNS.filter((c) => shownColumns.has(c.key));
+
+function setColumns(keys) {
+  shownColumns = keys;
+  try { localStorage.setItem(COLUMNS_STORAGE, JSON.stringify([...keys])); } catch { /* applies until reload */ }
+  renderHead();
+  render();
+}
+
+function renderHead() {
+  const columns = visibleColumns();
+  const elastic = columns.find((c) => c.key === "description") ?? columns.find((c) => c.locked);
+  const width = (c) => c.width ?? DEFAULT_WIDTH;
+  const col = (px) => { const node = el("col"); if (px) node.style.width = `${px}px`; return node; };
+  $("#repos colgroup").replaceChildren(col(CHECKBOX_WIDTH), ...columns.map((c) => col(c === elastic ? 0 : width(c))));
+  $("#repos").style.minWidth = `${columns.reduce((sum, c) => sum + width(c), CHECKBOX_WIDTH)}px`;
+  $("#repos thead tr").replaceChildren($("#pick-all").closest("th"), ...columns.map((c) => el("th", {
+    "data-sort": c.key, class: [c.class, c.type === "num" && "num"].filter(Boolean).join(" "), title: c.label,
+    onclick: () => {
+      state.sort = { key: c.key, desc: state.sort.key === c.key ? !state.sort.desc : ["num", "date", "bool", "list"].includes(c.type) };
+      render();
+    },
+  }, c.head ?? c.label)));
+}
+
+function openOptions() {
+  $("#options-columns").replaceChildren(...COLUMN_GROUPS.map(([name, columns]) => el("fieldset", {}, el("legend", {}, name),
+    columns.map((c) => el("label", { class: "check" },
+      el("input", { type: "checkbox", value: c.key, checked: shownColumns.has(c.key), disabled: c.locked }), c.label)))));
+  if (!$("#options-dialog").open) $("#options-dialog").showModal();
+}
+
+$("#options-btn").addEventListener("click", openOptions);
+$("#options-columns").addEventListener("change", (e) => {
+  const keys = new Set(shownColumns);
+  e.target.checked ? keys.add(e.target.value) : keys.delete(e.target.value);
+  setColumns(keys);
+});
+$("#options-reset").addEventListener("click", () => { setColumns(defaultColumns()); openOptions(); });
+$("#options-all").addEventListener("click", () => { setColumns(new Set(COLUMNS.map((c) => c.key))); openOptions(); });
+renderHead();
+
 // ---------------------------------------------------------------- table
 
-function repoRow(r) {
+function nameCell(r) {
+  return [
+    link(r.url, r.full_name),
+    r.archived ? el("span", { class: "flag" }, "archived") : null,
+    r.fork ? el("span", { class: "flag", title: r.parent ? `forked from ${r.parent}` : "" }, "fork") : null,
+    r.gh_status === "not_found" ? el("span", { class: "flag" }, "gone") : null,
+    r.gh_status === "no_access" ? el("span", { class: "flag", title: "the GitHub token may not read this repo" }, "no access") : null,
+  ];
+}
+
+function repoCell(r, c) {
+  const v = r[c.key];
+  const cls = [c.class, (c.type === "num" || c.type === "date") && "num", c.type === "date" && "muted"].filter(Boolean).join(" ");
+  if (c.cell) return el("td", { class: cls, title: typeof v === "string" && c.key !== "sync_state" ? v : null }, c.cell(r));
+  const text = v == null ? "" : c.type === "date" ? fmtDate(v) : c.type === "bool" ? (v ? "yes" : "") : v.toLocaleString();
+  return el("td", { class: cls, title: c.type ? null : text }, text);
+}
+
+function repoRow(r, columns) {
   return el("tr", { class: "repo" + (state.selected === r.id ? " selected" : ""), "data-id": r.id, onclick: () => openDetail(r.id) },
     el("td", { class: "c-sel", onclick: (e) => e.stopPropagation() },
       el("input", { type: "checkbox", checked: state.picked.has(r.id), "aria-label": `Select ${r.full_name}`,
         disabled: !canPick(r), title: canPick(r) ? "" : "Not on GitHub, so it can't be in a star list",
         onclick: (e) => pick(e.target.closest("tr"), e.target.checked, e.shiftKey) })),
-    el("td", { class: "c-star" }, r.starred ? "★" : ""),
-    el("td", { class: "name", title: r.full_name },
-      el("a", { href: r.url, target: "_blank", rel: "noopener", onclick: (e) => e.stopPropagation() }, r.full_name),
-      r.archived ? el("span", { class: "flag" }, "archived") : null,
-      r.fork ? el("span", { class: "flag" }, "fork") : null,
-      r.gh_status === "not_found" ? el("span", { class: "flag" }, "gone") : null,
-      r.gh_status === "no_access" ? el("span", { class: "flag", title: "the GitHub token may not read this repo" }, "no access") : null),
-    el("td", { class: "c-desc", title: r.description || "" }, r.description || ""),
-    el("td", {}, r.language || ""),
-    el("td", { class: "num" }, r.stars != null ? r.stars.toLocaleString() : ""),
-    el("td", { class: "lists" }, r.list_ids.map((id) => el("span", { class: "chip" }, state.listById.get(id)?.name ?? "?"))),
-    el("td", { class: "num" }, r.clones ? [r.clones > 1 ? el("span", { class: "flag dupe" }, `${r.clones}×`) : "", " ", fmtSize(r.clone_size)] : ""),
-    el("td", { class: "num muted" }, fmtDate(r.pushed_at)),
-  );
+    columns.map((c) => repoCell(r, c)));
 }
+
+// Thousands of rows take seconds to build, so only build what is scrolled into reach.
+const ROW_CHUNK = 100;
+let pendingRows = [];
+
+function showRows(rows) {
+  const top = $(".table-wrap").scrollTop;
+  pendingRows = rows;
+  $("#repos tbody").replaceChildren();
+  addRows(top);
+  $(".table-wrap").scrollTop = top;  // stay in place when the same table is rendered again
+}
+
+function addRows(top = $(".table-wrap").scrollTop) {
+  const wrap = $(".table-wrap");
+  while (pendingRows.length && wrap.scrollHeight < top + 3 * wrap.clientHeight) {
+    $("#repos tbody").append(...pendingRows.splice(0, ROW_CHUNK).map((build) => build()));
+  }
+}
+
+$(".table-wrap").addEventListener("scroll", () => addRows(), { passive: true });
+window.addEventListener("resize", () => addRows());
 
 function render() {
   const repos = sortRepos(filtered());
-  const by = $("#group").value;
+  const by = $("#group").value, columns = visibleColumns();
   $("#owner-count").hidden = by !== "owner";
-  const body = document.createDocumentFragment();
+  const rows = [];  // functions that build a row, see showRows
   if (!by) {
-    for (const r of repos) body.append(repoRow(r));
+    for (const r of repos) rows.push(() => repoRow(r, columns));
   } else {
     const groups = new Map();
     for (const r of repos) for (const k of groupKeys(r, by)) (groups.get(k) || groups.set(k, []).get(k)).push(r);
     const names = [...groups.keys()].sort((a, b) => (a.startsWith("(") - b.startsWith("(")) || a.localeCompare(b));
     for (const name of names) {
       const items = groups.get(name), key = by + ":" + name, closed = state.collapsed.has(key);
-      body.append(el("tr", { class: "group", onclick: () => { closed ? state.collapsed.delete(key) : state.collapsed.add(key); render(); } },
-        el("td", { colSpan: 9 }, closed ? "▸ " : "▾ ", name, " ", el("span", { class: "n" }, `(${items.length})`))));
-      if (!closed) for (const r of items) body.append(repoRow(r));
+      rows.push(() => el("tr", { class: "group", onclick: () => { closed ? state.collapsed.delete(key) : state.collapsed.add(key); render(); } },
+        el("td", { colSpan: columns.length + 1 }, closed ? "▸ " : "▾ ", name, " ", el("span", { class: "n" }, `(${items.length})`))));
+      if (!closed) for (const r of items) rows.push(() => repoRow(r, columns));
     }
   }
-  $("#repos tbody").replaceChildren(body);
+  showRows(rows);
   renderBulk(repos);
   $("#count").textContent = `${repos.length.toLocaleString()} of ${state.repos.length.toLocaleString()} repos`;
   for (const th of document.querySelectorAll("th[data-sort]")) {
@@ -366,7 +545,6 @@ async function openDetail(id) {
   const r = await api("GET", `/api/repos/${id}`);
   const panel = $("#detail");
   const row = (label, value) => (value == null || value === "" ? null : [el("dt", {}, label), el("dd", {}, value)]);
-  const link = (url) => (url ? el("a", { href: url, target: "_blank", rel: "noopener" }, url) : null);
 
   const checks = state.lists.map((l) => el("label", { class: "check" },
     el("input", { type: "checkbox", value: l.id, checked: r.list_ids.includes(l.id) }), l.name));
@@ -381,16 +559,20 @@ async function openDetail(id) {
     r.topics.length ? el("div", {}, r.topics.map((t) => el("span", { class: "chip" }, t))) : null,
     el("h3", {}, "GitHub"),
     el("dl", {},
-      row("Language", r.language), row("Stars", r.stars?.toLocaleString()), row("Forks", r.forks?.toLocaleString()),
+      row("Language", r.language), row("Stars", r.stars?.toLocaleString()), 
       row("Open issues", r.open_issues?.toLocaleString()), row("Size", r.size_kb != null ? fmtSize(r.size_kb * 1024) : null),
       row("License", r.license), row("Default branch", r.default_branch), row("Homepage", link(r.homepage)),
       row("Created", fmtDate(r.created_at)), row("Last push", fmtDate(r.pushed_at)), row("Starred", fmtDate(r.starred_at)),
       row("Flags", [r.archived && "archived", r.fork && "fork", r.private && "private"].filter(Boolean).join(", ")),
+      row("Branches", r.branch_count?.toLocaleString()),
       row("Metadata", r.gh_status === "not_found" ? "not found on GitHub" : r.gh_status === "no_access" ? "the GitHub token has no access (e.g. an organization that blocks fine-grained tokens)" : r.fetched_at ? `fetched ${fmtDate(r.fetched_at)}` : "never fetched"),
     ),
+    r.host === "github.com" ? forksSection(r) : null,
     el("h3", {}, `Lists (${r.list_ids.length})`),
     state.lists.length ? [el("div", { class: "list-checks" }, checks), saveBtn] : el("div", { class: "muted" }, "No lists yet."),
     el("h3", {}, `Local clones (${r.clone_list.length})`),
+    r.clone_list.some((c) => !c.missing) ? el("div", { class: "actions" },
+      el("button", { title: "Compare the clones with GitHub. Nothing is fetched into them.", onclick: (e) => checkClones(e.target, r.id) }, "Check now")) : null,
     r.clone_list.length ? r.clone_list.map((c) => el("div", { class: "clone" + (c.missing ? " missing" : "") },
       el("div", { class: "path" }, c.path),
       el("div", { class: "muted" }, [
@@ -398,9 +580,88 @@ async function openDetail(id) {
         c.file_count != null && `${c.file_count.toLocaleString()} files`, c.last_modified && `modified ${fmtDate(c.last_modified)}`,
       ].filter(Boolean).join(" · ")),
       c.remote_url ? el("div", { class: "muted" }, c.remote_url) : null,
+      cloneStatus(c),
     )) : el("div", { class: "muted" }, "Not cloned."),
+    remoteBranches(r),
   ].flat().filter(Boolean));
   panel.hidden = false;
+}
+
+function cloneStatus(c) {
+  if (!c.checked_at) return c.missing ? null : el("div", { class: "muted" }, "Not compared with the remote yet.");
+  const age = c.age_diff == null ? null
+    : c.age_diff === 0 ? "same commit date as the remote"
+    : `last commit is ${fmtDuration(Math.abs(c.age_diff))} ${c.age_diff > 0 ? "older" : "newer"} than the remote's`;
+  return [
+    el("div", { class: "clone-sync" }, syncBadge(c), " ", c.remote_branch ? `vs ${c.remote_branch}` : null, age && ` · ${age}`),
+    el("div", { class: "muted" }, [
+      c.local_commit_at && `local commit ${fmtDate(c.local_commit_at)}`, c.remote_commit_at && `remote commit ${fmtDate(c.remote_commit_at)}`,
+      c.last_fetch_at && `last fetch ${fmtDate(c.last_fetch_at)}`,
+      `checked ${fmtDate(c.checked_at)} against ${c.compared_live ? "GitHub" : "the last fetch"}`,
+    ].filter(Boolean).join(" · ")),
+    c.branches?.incomplete ? el("div", { class: "warn" }, "Git objects are missing from this clone, so git itself cannot use it.") : null,
+    c.branches?.local.length ? el("table", { class: "branches" }, el("tbody", {}, c.branches.local.map((b) => el("tr", {},
+      el("td", { class: b.current ? "current" : "", title: b.current ? "checked out" : "" }, b.name),
+      el("td", { class: "muted" }, b.remote && b.remote !== b.name ? `→ ${b.remote}` : ""),
+      el("td", {}, syncBadge(b)),
+      el("td", { class: "num muted", title: b.remote_date ? `remote: ${fmtDate(b.remote_date)}` : "" }, fmtDate(b.date)))))) : null,
+  ];
+}
+
+function remoteBranches(r) {
+  const live = r.branches != null, clones = r.clone_list.filter((c) => c.branches);
+  const branches = live ? r.branches : clones[0]?.branches.remote;
+  if (!branches?.length) return null;
+  const total = live ? r.branch_count : r.remote_branches;
+  const local = new Set(clones.flatMap((c) => c.branches.local.map((b) => b.remote)));
+  return el("details", {},
+    el("summary", {}, `Remote branches (${total})${live ? "" : " as of the last fetch"}`),
+    el("table", { class: "branches" }, el("tbody", {}, branches.map((b) => el("tr", {},
+      el("td", {}, b.name), el("td", { class: "muted" }, local.has(b.name) ? "local" : ""), el("td", { class: "num muted" }, fmtDate(b.date)))))),
+    total > branches.length ? el("div", { class: "muted" }, `and ${total - branches.length} more`) : null);
+}
+
+function forksSection(r) {
+  const more = el("div", {}, el("button", { onclick: () => showForks(r, more) }, "Load from GitHub"));
+  return [
+    el("h3", {}, `Forks (${r.forks?.toLocaleString() ?? "?"})`),
+    r.fork ? el("div", {}, "Forked from ", githubLink(r.parent) ?? "an unknown repo (deleted, private, or not synced yet)",
+      r.parent ? el("span", { class: "muted" }, [r.parent_stars != null && ` · ★ ${r.parent_stars.toLocaleString()}`,
+        r.parent_pushed_at && ` · pushed ${fmtDate(r.parent_pushed_at)}`].filter(Boolean).join("")) : null) : null,
+    r.fork || r.forks ? more : null,
+  ];
+}
+
+async function showForks(r, target) {
+  const button = target.querySelector("button");
+  button.disabled = true;
+  try {
+    const f = await guarded("Loading forks", () => api("GET", `/api/repos/${r.id}/forks`));
+    target.replaceChildren(...[
+      f.ahead != null ? el("div", {}, f.ahead || f.behind
+        ? `${plural(f.ahead, "commit")} ahead of, ${plural(f.behind, "commit")} behind ${f.parent.nameWithOwner}` : `Up to date with ${f.parent.nameWithOwner}`) : null,
+      f.forks.length ? el("div", { class: "muted" }, "Most starred forks") : el("div", { class: "muted" }, "No public forks."),
+      f.forks.length ? el("table", { class: "branches" }, el("tbody", {}, f.forks.map((x) => el("tr", {},
+        el("td", {}, link(x.url, x.nameWithOwner)), el("td", { class: "num" }, `★ ${x.stargazerCount.toLocaleString()}`),
+        el("td", { class: "num muted", title: "last push" }, fmtDate(x.pushedAt)))))) : null,
+    ].filter(Boolean));
+  } catch { button.disabled = false; }  // guarded shows the error
+}
+
+// All clones, or those of one repo.
+async function checkClones(button, repoId = null) {
+  button.disabled = true;
+  try {
+    const res = await guarded(repoId ? "Checking clones" : "Checking all clones (this can take a few minutes)",
+      () => api("POST", "/api/clones/check", repoId ? { repo_id: repoId } : {}));
+    await loadAll();
+    if (state.selected != null) await openDetail(state.selected);
+    const found = SYNC_ORDER.filter((s) => res[s]).map((s) => `${res[s].toLocaleString()} ${SYNC_STATES[s]}`).join(", ");
+    const summary = `Checked ${plural(res.checked, "clone")}: ${found}`;
+    if (res.error) setStatus(`${summary}. Compared with the last fetch, not GitHub: ${res.error}`, true);
+    else setStatus(summary);
+  } catch (e) { setStatus(e.message, true); }
+  finally { button.disabled = false; }
 }
 
 function closeDetail() {
@@ -479,14 +740,7 @@ for (const id of ["#q", "#f-stars", "#f-min", "#f-max"]) {
 }
 for (const id of ["#f-starred", "#f-cloned", "#f-lang", "#group", "#f-dupes", "#f-archived"]) $(id).addEventListener("change", render);
 
-for (const th of document.querySelectorAll("th[data-sort]")) {
-  th.addEventListener("click", () => {
-    const key = th.dataset.sort;
-    state.sort = { key, desc: state.sort.key === key ? !state.sort.desc : ["stars", "clones", "pushed_at", "starred", "lists"].includes(key) };
-    render();
-  });
-}
-
+$("#check-btn").addEventListener("click", (e) => checkClones(e.target));
 $("#new-list-btn").addEventListener("click", () => openListDialog());
 
 $("#sync-btn").addEventListener("click", async () => {

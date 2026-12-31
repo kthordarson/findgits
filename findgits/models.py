@@ -9,8 +9,10 @@ list_membership  many-to-many: a repo can be in any number of lists
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
-from sqlalchemy import BigInteger, Column, DateTime, ForeignKey, String, Table, Text, create_engine, event
+from loguru import logger
+from sqlalchemy import JSON, BigInteger, Column, DateTime, ForeignKey, String, Table, Text, create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
@@ -61,6 +63,15 @@ class Repo(Base):
     updated_at: Mapped[datetime | None]
     pushed_at: Mapped[datetime | None]
 
+    # what a fork was forked from
+    parent_full_name: Mapped[str | None]
+    parent_stars: Mapped[int | None]
+    parent_pushed_at: Mapped[datetime | None]
+
+    # branches on GitHub, only looked up for repos with a local clone
+    branch_count: Mapped[int | None]
+    remote_branches: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, deferred=True)  # [{name, date}], at most ~100
+
     # our own tracking
     is_starred: Mapped[bool] = mapped_column(default=False, index=True)
     starred_at: Mapped[datetime | None]
@@ -94,6 +105,21 @@ class LocalClone(Base):
     first_seen: Mapped[datetime] = mapped_column(default=utcnow)
     last_scan: Mapped[datetime] = mapped_column(default=utcnow)
     missing: Mapped[bool] = mapped_column(default=False)  # path was gone on the last scan of its root
+
+    # comparison with the remote, see clonecheck.py; None = never checked
+    checked_at: Mapped[datetime | None]
+    compared_live: Mapped[bool | None]  # True: with GitHub, False: with the remote as of the last fetch
+    sync_state: Mapped[str | None] = mapped_column(String(20))  # of the checked out branch
+    ahead: Mapped[int | None]
+    behind: Mapped[int | None]
+    head_sha: Mapped[str | None] = mapped_column(String(64))
+    head_at: Mapped[datetime | None]  # date of the checked out commit
+    remote_branch: Mapped[str | None]
+    remote_head_at: Mapped[datetime | None]  # date of the newest commit on remote_branch
+    fetched_at: Mapped[datetime | None]  # last git fetch/pull/clone
+    local_branch_count: Mapped[int | None]
+    tracking_branch_count: Mapped[int | None]
+    branches: Mapped[dict[str, Any] | None] = mapped_column(JSON, deferred=True)  # {"local": [...], "remote": [...]}
 
     repo: Mapped[Repo | None] = relationship(back_populates="clones")
 
@@ -133,7 +159,22 @@ def make_engine(db: str) -> Engine:
             cur.close()
 
     Base.metadata.create_all(engine)
+    _add_missing_columns(engine)
     return engine
+
+
+def _add_missing_columns(engine: Engine) -> None:
+    """create_all does not touch existing tables: add columns introduced after the DB was created (all nullable)."""
+    inspector = inspect(engine)
+    quote = engine.dialect.identifier_preparer.quote
+    for table in Base.metadata.sorted_tables:
+        existing = {c["name"] for c in inspector.get_columns(table.name)}
+        for column in table.columns:
+            if column.name in existing:
+                continue
+            logger.info(f"database: adding column {table.name}.{column.name}")
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE {quote(table.name)} ADD COLUMN {quote(column.name)} {column.type.compile(engine.dialect)}"))
 
 
 def make_sessionmaker(db: str) -> sessionmaker:

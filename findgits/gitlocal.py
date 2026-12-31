@@ -98,6 +98,9 @@ def find_git_dir(worktree: Path) -> Path | None:
 class GitInfo:
     remote_url: str | None
     branch: str | None
+    remote: str | None  # name of the remote that remote_url belongs to
+    git_dir: Path
+    common_dir: Path  # differs from git_dir for linked worktrees: refs and config live here
 
 
 def read_git_info(worktree: Path) -> GitInfo | None:
@@ -113,7 +116,8 @@ def read_git_info(worktree: Path) -> GitInfo | None:
         return None
     config = read_git_config(common / "config")
     remotes = {sub: vals["url"] for (sec, sub), vals in config.items() if sec == "remote" and sub and "url" in vals}
-    remote_url = remotes.get("origin") or next(iter(remotes.values()), None)
+    remote = "origin" if remotes.get("origin") else next(iter(remotes), None)
+    remote_url = remotes[remote] if remote else None
 
     branch = None
     try:
@@ -124,7 +128,7 @@ def read_git_info(worktree: Path) -> GitInfo | None:
             branch = head[:12]  # detached HEAD: abbreviated sha
     except OSError:
         pass
-    return GitInfo(remote_url, branch)
+    return GitInfo(remote_url, branch, remote, gitdir, common)
 
 
 @dataclass

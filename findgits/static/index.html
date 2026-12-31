@@ -11,6 +11,7 @@
   <h1>findgits</h1>
   <div id="summary" class="summary"></div>
   <span id="status" class="status" role="status" aria-live="polite"></span>
+  <button id="check-btn" type="button" title="See which clones are ahead of or behind GitHub. Nothing is fetched into them.">Check clones</button>
   <button id="sync-btn" type="button" title="Fetch stars, lists and metadata from GitHub">Sync with GitHub</button>
 </header>
 
@@ -52,6 +53,7 @@
       <label class="check"><input id="f-dupes" type="checkbox"> duplicates only</label>
       <label class="check"><input id="f-archived" type="checkbox"> hide archived</label>
       <span id="count" class="count"></span>
+      <button id="options-btn" type="button" title="Choose visible columns">Options…</button>
     </div>
     <div id="bulk" class="toolbar bulk" hidden>
       <b id="bulk-count"></b>
@@ -61,20 +63,9 @@
     </div>
     <div class="table-wrap">
       <table id="repos">
-        <colgroup>
-          <col class="c-sel" style="width:30px"><col style="width:28px"><col style="width:26%"><col><col style="width:110px">
-          <col style="width:72px"><col style="width:18%"><col style="width:96px"><col style="width:92px">
-        </colgroup>
+        <colgroup></colgroup>
         <thead><tr>
           <th class="c-sel"><input id="pick-all" type="checkbox" title="Select all shown" aria-label="Select all shown repos"></th>
-          <th data-sort="starred" class="c-star" title="Starred">★</th>
-          <th data-sort="full_name">Repository</th>
-          <th data-sort="description" class="c-desc">Description</th>
-          <th data-sort="language">Language</th>
-          <th data-sort="stars" class="num">Stars</th>
-          <th data-sort="lists">Lists</th>
-          <th data-sort="clones" class="num" title="Local clones">Local</th>
-          <th data-sort="pushed_at">Pushed</th>
         </tr></thead>
         <tbody></tbody>
       </table>
@@ -95,6 +86,19 @@
       <span class="spacer"></span>
       <button value="cancel" formnovalidate>Cancel</button>
       <button value="save" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="options-dialog">
+  <form method="dialog">
+    <h2>Visible columns</h2>
+    <div id="options-columns" class="column-checks"></div>
+    <div class="dialog-actions">
+      <button id="options-reset" type="button">Defaults</button>
+      <button id="options-all" type="button">Show all</button>
+      <span class="spacer"></span>
+      <button class="primary">Close</button>
     </div>
   </form>
 </dialog>

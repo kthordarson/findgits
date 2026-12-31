@@ -10,9 +10,11 @@ import json
 import os
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from loguru import logger
@@ -31,6 +33,21 @@ fragment RepoFields on Repository {
   defaultBranchRef { name }
   isFork isArchived isPrivate isTemplate
   createdAt updatedAt pushedAt
+}
+"""
+
+BRANCH_FIELDS = "name target { oid ... on Commit { committedDate } }"
+
+FORKS_QUERY = """
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner forkCount
+    defaultBranchRef { name }
+    parent { nameWithOwner url stargazerCount pushedAt defaultBranchRef { name } }
+    forks(first: 10, orderBy: {field: STARGAZERS, direction: DESC}) {
+      nodes { nameWithOwner url stargazerCount pushedAt isArchived }
+    }
+  }
 }
 """
 
@@ -70,6 +87,10 @@ class GitHubError(Exception):
     pass
 
 
+class GitHubNotFound(GitHubError):
+    """404 from the REST API."""
+
+
 class GitHubTimeout(GitHubError):
     """502/503/504: GitHub gave up building the response (usually a query that is too heavy)."""
 
@@ -89,6 +110,15 @@ def _error_text(errors: list[dict]) -> str:
 
 def get_token() -> str | None:
     return os.getenv("FINDGITSTOKEN") or os.getenv("GITHUB_TOKEN")
+
+
+@dataclass
+class Comparison:
+    """How `head` relates to `base`, in commits."""
+
+    ahead: int
+    behind: int
+    base_date: datetime | None = None  # commit date of base
 
 
 class GitHub:
@@ -147,6 +177,8 @@ class GitHub:
                     continue
             if r.status_code == 401:
                 raise GitHubError("GitHub rejected the token (401)")
+            if r.status_code == 404:
+                raise GitHubNotFound(f"GitHub 404: {url}")
             if r.status_code >= 400:
                 logger.warning(f"error body: {r.text[:1000]}")
                 detail = r.reason_phrase if "html" in r.headers.get("content-type", "") else r.text[:300]
@@ -262,6 +294,10 @@ class GitHub:
         e.g. an organization that blocks fine-grained tokens). One such repo does not fail the batch;
         an error that is not about one repo (bad token, bad query) still raises.
         """
+        return self._repo_batches(full_names, lambda _: "...RepoFields", REPO_FIELDS, batch, "metadata")
+
+    def _repo_batches(self, full_names: list[str], fields_of: Callable[[str], str], fragments: str, batch: int, what: str) -> dict[str, dict | str]:
+        """Query fields_of(full_name) for every repo; see repos() for batching and errors."""
         out: dict[str, dict | str] = {}
         i, size, min_size = 0, batch, 5
         while i < len(full_names):
@@ -269,10 +305,10 @@ class GitHub:
             fields = []
             for n, full_name in enumerate(chunk):
                 owner, _, name = full_name.partition("/")
-                fields.append(f"r{n}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ ...RepoFields }}")
+                fields.append(f"r{n}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ {fields_of(full_name)} }}")
             try:
                 data, errors = self.graphql_partial(
-                    REPO_FIELDS + "query {\n" + "\n".join(fields) + "\n}",
+                    fragments + "query {\n" + "\n".join(fields) + "\n}",
                     retry_gateway=size <= min_size,
                     label=f"repository x{len(chunk)} from #{i + 1}",
                 )
@@ -304,8 +340,77 @@ class GitHub:
                 if names := [name for name in chunk if out[name] == status]:
                     logger.debug(f"{status} ({len(names)}): {', '.join(names)}")
             i += len(chunk)
-            logger.info(f"fetched metadata for {i}/{len(full_names)} repos")
+            logger.info(f"fetched {what} for {i}/{len(full_names)} repos")
         return out
+
+    def branches(self, wanted: dict[str, list[str]], batch: int = 25) -> dict[str, dict | str]:
+        """Branch tips per repo: {"default": name, "count": total, "branches": [{name, sha, date}]}, newest first.
+
+        Lists at most 100 branches per repo, but always includes the `wanted` ones that exist.
+        Repos without data map to NOT_FOUND or NO_ACCESS, as in repos().
+        """
+
+        def fields(full_name: str) -> str:
+            extra = " ".join(
+                f"w{i}: ref(qualifiedName: {json.dumps('refs/heads/' + name)}) {{ {BRANCH_FIELDS} }}" for i, name in enumerate(wanted[full_name])
+            )
+            return f'defaultBranchRef {{ {BRANCH_FIELDS} }} refs(refPrefix: "refs/heads/", first: 100) {{ totalCount nodes {{ {BRANCH_FIELDS} }} }} {extra}'
+
+        out: dict[str, dict | str] = {}
+        for full_name, node in self._repo_batches(list(wanted), fields, "", batch, "branches").items():
+            if isinstance(node, str):
+                out[full_name] = node
+                continue
+            refs = node.get("refs") or {"totalCount": 0, "nodes": []}
+            default = node.get("defaultBranchRef")
+            found = [*refs["nodes"], default, *(node.get(f"w{i}") for i in range(len(wanted[full_name])))]
+            tips = {r["name"]: {"name": r["name"], "sha": r["target"]["oid"], "date": r["target"].get("committedDate")} for r in found if r}
+            out[full_name] = {
+                "default": default["name"] if default else None,
+                "count": refs["totalCount"],
+                "branches": sorted(tips.values(), key=lambda b: b["date"] or "", reverse=True),
+            }
+        return out
+
+    def parents(self, full_names: list[str]) -> dict[str, dict | None]:
+        """The repo each fork was forked from; None if there is none or it cannot be read."""
+        nodes = self._repo_batches(full_names, lambda _: "id parent { nameWithOwner stargazerCount pushedAt }", "", 50, "fork parents")
+        return {name: node.get("parent") if isinstance(node, dict) else None for name, node in nodes.items()}
+
+    def forks(self, full_name: str) -> dict:
+        """The most starred forks of a repo and, if it is a fork itself, its parent and how far it is ahead/behind."""
+        owner, _, name = full_name.partition("/")
+        data, errors = self.graphql_partial(FORKS_QUERY, {"owner": owner, "name": name}, label="forks")
+        repo = data.get("repository")
+        if not repo:
+            raise GitHubError(_error_text(errors) or f"{full_name} not found")
+        parent, branch = repo.get("parent"), repo.get("defaultBranchRef")
+        counts = None
+        if parent and branch and parent.get("defaultBranchRef"):
+            counts = self.compare(parent["nameWithOwner"], parent["defaultBranchRef"]["name"], f"{repo['nameWithOwner'].split('/')[0]}:{branch['name']}")
+        return {
+            "count": repo["forkCount"],
+            "parent": parent,
+            "ahead": counts.ahead if counts else None,
+            "behind": counts.behind if counts else None,
+            "forks": [f for f in repo["forks"]["nodes"] if f],
+        }
+
+    def compare(self, full_name: str, base: str, head: str) -> Comparison | None:
+        """Count the commits between base and head; None if GitHub does not know one of them.
+
+        base and head are branches or commit ids; head can be "owner:branch" in a fork.
+        """
+        refs = f"{quote(base, safe='/')}...{quote(head, safe='/:')}"
+        try:
+            # the first page includes the whole diff, so ask for the second
+            r = self._request(
+                "GET", f"/repos/{full_name}/compare/{refs}", label="compare", params={"per_page": 1, "page": 2}, follow_redirects=True
+            )
+        except GitHubNotFound:
+            return None
+        data = r.json()
+        return Comparison(data["ahead_by"], data["behind_by"], parse_time(data["base_commit"]["commit"]["committer"]["date"]))
 
     def rate_limit(self) -> dict:
         return self._request("GET", "/rate_limit", label="rate_limit").json()

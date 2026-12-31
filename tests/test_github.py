@@ -150,5 +150,34 @@ class PaginationTest(unittest.TestCase):
         self.assertNotIn("classic token", str(ctx.exception))
 
 
+class CompareAndBranchesTest(unittest.TestCase):
+    def test_compare(self):
+        def handler(request):
+            self.assertEqual(request.url.raw_path.split(b"?")[0], b"/repos/o/r/compare/abc...feat/a%23b")
+            self.assertEqual(request.url.params["page"], "2")  # page 1 carries the whole diff
+            base = {"commit": {"committer": {"date": "2024-01-02T03:04:05Z"}}}
+            return httpx.Response(200, json={"ahead_by": 3, "behind_by": 1, "base_commit": base})
+
+        found = client(handler).compare("o/r", "abc", "feat/a#b")
+        self.assertEqual((found.ahead, found.behind, found.base_date.isoformat()), (3, 1, "2024-01-02T03:04:05"))
+
+    def test_compare_unknown_commit(self):
+        self.assertIsNone(client(lambda _: httpx.Response(404, json={"message": "Not Found"})).compare("o/r", "abc", "main"))
+
+    def test_branches_include_wanted_ones_beyond_the_first_page(self):
+        def ref(name, date):
+            return {"name": name, "target": {"oid": f"sha-{name}", "committedDate": date}}
+
+        def handler(request):
+            self.assertIn('w0: ref(qualifiedName: "refs/heads/zzz")', json.loads(request.content)["query"])
+            main = ref("main", "2024-01-01T00:00:00Z")
+            repo = {"defaultBranchRef": main, "refs": {"totalCount": 150, "nodes": [main]}, "w0": ref("zzz", "2024-02-01T00:00:00Z"), "w1": None}
+            return httpx.Response(200, json={"data": {"r0": repo}})
+
+        info = client(handler).branches({"o/r": ["zzz", "gone"]})["o/r"]
+        self.assertEqual((info["default"], info["count"]), ("main", 150))
+        self.assertEqual([(b["name"], b["sha"]) for b in info["branches"]], [("zzz", "sha-zzz"), ("main", "sha-main")])
+
+
 if __name__ == "__main__":
     unittest.main()

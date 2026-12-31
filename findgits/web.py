@@ -16,6 +16,7 @@ from loguru import logger
 from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
 
+from .clonecheck import STATE_PRIORITY, check_clones, refresh_parents
 from .github import GitHub, GitHubError
 from .models import LocalClone, Repo, StarList, list_membership
 from .reports import summary
@@ -28,9 +29,52 @@ def iso(dt) -> str | None:
     return dt.isoformat() + "Z" if dt else None
 
 
-def repo_json(r: Repo, list_ids: list[int], clone_count: int, clone_size: int | None) -> dict:
+def clone_status(clones: list[LocalClone]) -> dict:
+    """How a repo's clones compare with the remote. With several clones: the one that needs attention most."""
+    checked = [c for c in clones if c.sync_state]
+    if not checked:
+        return {}
+    c = min(checked, key=lambda c: (STATE_PRIORITY.index(c.sync_state), -(c.behind or 0)))
     return {
+        "sync_state": c.sync_state,
+        "compared_live": c.compared_live,
+        "ahead": c.ahead,
+        "behind": c.behind,
+        "age_diff": age_diff(c),
+        "local_branch": c.branch,
+        "remote_branch": c.remote_branch,
+        "local_branches": c.local_branch_count,
+        "remote_branches": c.tracking_branch_count,
+        "local_commit_at": iso(c.head_at),
+        "remote_commit_at": iso(c.remote_head_at),
+        "last_fetch_at": iso(c.fetched_at),
+        "checked_at": iso(c.checked_at),
+    }
+
+
+def age_diff(c: LocalClone) -> int | None:
+    """Seconds between the checked out commit and the newest remote one; positive = the remote is newer."""
+    return int((c.remote_head_at - c.head_at).total_seconds()) if c.remote_head_at and c.head_at else None
+
+
+def repo_json(r: Repo, list_ids: list[int], clones: list[LocalClone]) -> dict:
+    """clones: the present ones, without those flagged missing."""
+    status = clone_status(clones)
+    if status and r.branch_count is not None:
+        status["remote_branches"] = r.branch_count
+    return {
+        **status,
         "id": r.id,
+        "key": r.key,
+        "node_id": r.node_id,
+        "homepage": r.homepage,
+        "default_branch": r.default_branch,
+        "template": r.is_template,
+        "parent": r.parent_full_name,
+        "parent_stars": r.parent_stars,
+        "parent_pushed_at": iso(r.parent_pushed_at),
+        "fetched_at": iso(r.fetched_at),
+        "first_seen": iso(r.first_seen),
         "full_name": r.full_name,
         "host": r.host,
         "url": r.url or f"https://{r.host}/{r.full_name}",
@@ -52,8 +96,8 @@ def repo_json(r: Repo, list_ids: list[int], clone_count: int, clone_size: int | 
         "created_at": iso(r.created_at),
         "gh_status": r.gh_status,
         "list_ids": list_ids,
-        "clones": clone_count,
-        "clone_size": clone_size,
+        "clones": len(clones),
+        "clone_size": sum(c.size_bytes or 0 for c in clones) or None,
     }
 
 
@@ -106,16 +150,11 @@ def create_app(Session: sessionmaker, github_factory: Callable[[], GitHub] = Git
             memberships: dict[int, list[int]] = defaultdict(list)
             for list_id, repo_id in s.execute(select(list_membership.c.list_id, list_membership.c.repo_id)):
                 memberships[repo_id].append(list_id)
-            clones = {
-                repo_id: (n, size)
-                for repo_id, n, size in s.execute(
-                    select(LocalClone.repo_id, func.count(), func.sum(LocalClone.size_bytes))
-                    .where(LocalClone.missing.is_(False), LocalClone.repo_id.is_not(None))
-                    .group_by(LocalClone.repo_id)
-                )
-            }
+            clones: dict[int, list[LocalClone]] = defaultdict(list)
+            for c in s.scalars(select(LocalClone).where(LocalClone.missing.is_(False), LocalClone.repo_id.is_not(None))):
+                clones[c.repo_id].append(c)
             repos = s.scalars(select(Repo)).all()
-            return jsonify([repo_json(r, memberships.get(r.id, []), *clones.get(r.id, (0, None))) for r in repos])
+            return jsonify([repo_json(r, memberships.get(r.id, []), clones.get(r.id, [])) for r in repos])
 
     @app.get("/api/repos/<int:repo_id>")
     def api_repo(repo_id: int):
@@ -125,12 +164,10 @@ def create_app(Session: sessionmaker, github_factory: Callable[[], GitHub] = Git
             data = repo_json(
                 r,
                 [lst.id for lst in r.lists],
-                sum(not c.missing for c in clones),
-                sum(c.size_bytes or 0 for c in clones if not c.missing) or None,
+                [c for c in clones if not c.missing],
             )
-            data["homepage"] = r.homepage
-            data["default_branch"] = r.default_branch
-            data["fetched_at"] = iso(r.fetched_at)
+            data["branches"] = r.remote_branches
+            data["branch_count"] = r.branch_count
             data["clone_list"] = [
                 {
                     "path": c.path,
@@ -141,10 +178,43 @@ def create_app(Session: sessionmaker, github_factory: Callable[[], GitHub] = Git
                     "last_modified": iso(c.last_modified),
                     "last_scan": iso(c.last_scan),
                     "missing": c.missing,
+                    "sync_state": c.sync_state,
+                    "compared_live": c.compared_live,
+                    "ahead": c.ahead,
+                    "behind": c.behind,
+                    "age_diff": age_diff(c),
+                    "head_sha": c.head_sha,
+                    "remote_branch": c.remote_branch,
+                    "local_commit_at": iso(c.head_at),
+                    "remote_commit_at": iso(c.remote_head_at),
+                    "last_fetch_at": iso(c.fetched_at),
+                    "checked_at": iso(c.checked_at),
+                    "branches": c.branches,
                 }
                 for c in sorted(clones, key=lambda c: c.path)
             ]
             return jsonify(data)
+
+    @app.get("/api/repos/<int:repo_id>/forks")
+    def api_forks(repo_id: int):
+        with Session() as s:
+            repo = s.get(Repo, repo_id) or abort(404)
+        if repo.host != "github.com":
+            abort(_error(409, "forks are only available for GitHub repos"))
+        with gh() as client:
+            return jsonify(client.forks(repo.full_name))
+
+    @app.post("/api/clones/check")
+    def api_check_clones():
+        """Checks all clones, or those of one repo_id. Without a usable token: against the last fetch."""
+        repo_id = body().get("repo_id")
+        try:
+            client = github_factory()
+        except GitHubError as e:
+            with Session() as s:
+                return jsonify({**check_clones(s, None, repo_id), "error": str(e)})
+        with client, Session() as s:
+            return jsonify(check_clones(s, client, repo_id))
 
     @app.put("/api/repos/<int:repo_id>/lists")
     def api_set_repo_lists(repo_id: int):
@@ -240,6 +310,7 @@ def create_app(Session: sessionmaker, github_factory: Callable[[], GitHub] = Git
         body()
         with gh() as client, Session() as s:
             result = {"stars": sync_stars(s, client), "lists": sync_lists(s, client), "metadata": refresh_metadata(s, client)}
+            refresh_parents(s, client)
             return jsonify(result)
 
     return app
