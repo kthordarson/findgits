@@ -195,7 +195,8 @@ def _under(path: str, roots: list[str]) -> bool:
         try:
             if os.path.commonpath([p, root]) == root:
                 return True
-        except ValueError:  # different drives
+        except ValueError as e:  # different drives
+            logger.warning(f'Failed to compare paths {p} and {root}: {e}')
             continue
     return False
 

@@ -312,7 +312,8 @@ class GitHub:
                     retry_gateway=size <= min_size,
                     label=f"repository x{len(chunk)} from #{i + 1}",
                 )
-            except GitHubTimeout:
+            except GitHubTimeout as e:
+                logger.warning(f"GitHub timed out for batch starting at #{i + 1}: {e} size: {size} chunk: {chunk}")
                 if size <= min_size:
                     raise
                 size = max(min_size, size // 2)
@@ -407,7 +408,8 @@ class GitHub:
             r = self._request(
                 "GET", f"/repos/{full_name}/compare/{refs}", label="compare", params={"per_page": 1, "page": 2}, follow_redirects=True
             )
-        except GitHubNotFound:
+        except GitHubNotFound as e:
+            logger.warning(f"GitHub not found for comparison {full_name} {refs}: {e}")
             return None
         data = r.json()
         return Comparison(data["ahead_by"], data["behind_by"], parse_time(data["base_commit"]["commit"]["committer"]["date"]))

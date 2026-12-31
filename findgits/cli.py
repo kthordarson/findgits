@@ -125,7 +125,7 @@ def step(name: str) -> Iterator[None]:
     try:
         yield
     except BaseException as e:
-        logger.debug(f"{name}: failed after {time.monotonic() - started:.1f}s ({type(e).__name__})")
+        logger.error(f"{name}: failed after {time.monotonic() - started:.1f}s ({type(e).__name__})")
         raise
     logger.debug(f"{name}: done in {time.monotonic() - started:.1f}s")
 
@@ -212,8 +212,8 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         logger.warning("interrupted")
         return 130
-    except Exception:
-        logger.exception(f"unexpected error in {args.command!r}")
+    except Exception as e:
+        logger.exception(f"unexpected error in {args.command!r}: {e}")
         return 1
     logger.debug(f"{args.command} finished in {time.monotonic() - started:.1f}s")
     return 0

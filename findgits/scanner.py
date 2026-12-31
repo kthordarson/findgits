@@ -52,7 +52,7 @@ def find_worktrees(root: Path, excludes: Iterable[str] = DEFAULT_EXCLUDES) -> It
             with os.scandir(directory) as it:
                 entries = list(it)
         except OSError as e:
-            logger.debug(f"cannot read {directory}: {e}")
+            logger.warning(f"cannot read {directory}: {e}")
             continue
         if any(e.name == ".git" for e in entries):
             found += 1
@@ -64,7 +64,8 @@ def find_worktrees(root: Path, excludes: Iterable[str] = DEFAULT_EXCLUDES) -> It
             try:
                 if entry.is_dir(follow_symlinks=False):
                     stack.append(entry.path)
-            except OSError:
+            except OSError as e:
+                logger.warning(f'Failed to access entry {entry.path}: {e}')
                 continue
     logger.debug(
         f"walked {root}: {visited} folders in {time.monotonic() - started:.1f}s, {skipped} excluded folders skipped, {found} checkouts"

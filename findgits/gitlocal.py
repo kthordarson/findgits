@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
+from loguru import logger
 
 _SCP_RE = re.compile(r"^(?:[^@/\s]+@)?([^:/\s]+):(.+)$")  # git@github.com:owner/name.git
 _SECTION_RE = re.compile(r'^\[\s*([^\]\s"]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\]')
@@ -57,7 +58,8 @@ def read_git_config(path: Path) -> dict[tuple[str, str | None], dict[str, str]]:
     current: dict[str, str] | None = None
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
+    except OSError as e:
+        logger.warning(f'Failed to read git config from {path}: {e}')
         return result
     for raw in lines:
         line = raw.strip()
@@ -84,7 +86,8 @@ def find_git_dir(worktree: Path) -> Path | None:
     if dotgit.is_file():
         try:
             text = dotgit.read_text(encoding="utf-8", errors="replace").strip()
-        except OSError:
+        except OSError as e:
+            logger.warning(f'Failed to read gitdir from {dotgit}: {e}')
             return None
         if text.startswith("gitdir:"):
             gitdir = Path(text[len("gitdir:") :].strip())
@@ -126,8 +129,8 @@ def read_git_info(worktree: Path) -> GitInfo | None:
             branch = head[len("ref: refs/heads/") :]
         elif head:
             branch = head[:12]  # detached HEAD: abbreviated sha
-    except OSError:
-        pass
+    except OSError as e:
+        logger.warning(f'Failed to read HEAD from {gitdir}: {e}')
     return GitInfo(remote_url, branch, remote, gitdir, common)
 
 
@@ -147,7 +150,8 @@ def tree_stats(root: Path) -> TreeStats:
         directory, in_git = stack.pop()
         try:
             entries = os.scandir(directory)
-        except OSError:
+        except OSError as e:
+            logger.warning(f'Failed to scan directory {directory}: {e}')
             continue
         with entries:
             for entry in entries:
@@ -163,6 +167,7 @@ def tree_stats(root: Path) -> TreeStats:
                         stats.size_bytes += st.st_size
                         if not in_git and st.st_mtime > stats.last_modified:
                             stats.last_modified = st.st_mtime
-                except OSError:
+                except OSError as e:
+                    logger.warning(f'Failed to process entry {entry.path}: {e}')
                     continue
     return stats

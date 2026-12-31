@@ -52,7 +52,8 @@ def _cache(old: sqlite3.Connection, cache_type: str) -> list[Any]:
     for (data,) in old.execute("SELECT data FROM cache_entries WHERE cache_type = ?", (cache_type,)):
         try:
             out.append(json.loads(data))
-        except (TypeError, json.JSONDecodeError):
+        except (TypeError, json.JSONDecodeError) as e:
+            logger.warning(f'Failed to decode cache entry for {cache_type}: {e}')
             continue
     return out
 
@@ -156,5 +157,6 @@ def _dt(value) -> datetime | None:
         return None
     try:
         return datetime.fromisoformat(str(value))
-    except ValueError:
+    except ValueError as e:
+        logger.warning(f'Failed to parse datetime value {value}: {e}')
         return None
