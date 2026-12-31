@@ -43,8 +43,8 @@ python -m findgits sync          # attaches GitHub ids to lists so they become e
 
 ## Web UI
 
-- Sort by any column, filter by text / starred / cloned / language / minimum stars / minimum forks / duplicates / archived,
-  and group by list, language, owner, clone status, or the year of the last push, last update, creation or starring.
+- Sort by any column, filter by text / starred / cloned / language / topic / minimum stars / minimum forks / duplicates / archived,
+  and group by list, language, topic (biggest first), owner, clone status, or the year of the last push, last update, creation or starring.
 - Choose which columns are shown under Options (remembered per browser): everything known about a repo,
   its local clone and its forks. Drag the edge of a column header to resize it, double-click it to reset.
 - "Check clones" shows how each clone relates to GitHub, see below.

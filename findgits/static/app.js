@@ -2,7 +2,7 @@
 // findgits web UI: loads all repos once, then filters/sorts/groups client-side.
 
 const state = {
-  repos: [], lists: [], listById: new Map(),
+  repos: [], lists: [], listById: new Map(), topics: new Set(),
   view: "all",            // "all" | "starred" | "unlisted" | "dupes" | "cloned" | list id (number)
   sort: { key: "starred_at", desc: true },
   collapsed: new Set(),
@@ -77,6 +77,7 @@ async function loadAll() {
   state.listById = new Map(lists.map((l) => [l.id, l]));
   renderSummary(summary);
   renderLanguages();
+  renderTopics();
   renderSidebar();
   render();
 }
@@ -97,6 +98,21 @@ function renderLanguages() {
   sel.replaceChildren(el("option", { value: "" }, "any"),
     ...[...counts].sort((a, b) => b[1] - a[1]).map(([lang, n]) => el("option", { value: lang }, `${lang} (${n})`)));
   sel.value = current;
+}
+
+function renderTopics() {
+  const counts = new Map();
+  for (const r of state.repos) for (const t of r.topics) counts.set(t, (counts.get(t) || 0) + 1);
+  state.topics = new Set(counts.keys());
+  $("#topics").replaceChildren(...[...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([topic, n]) => el("option", { value: topic }, `${topic} (${n})`)));
+}
+
+// A known topic matches exactly, anything else (such as a half typed one) matches part of a topic.
+function topicFilter() {
+  const topic = $("#f-topic").value.trim().toLowerCase();
+  if (!topic) return () => true;
+  return state.topics.has(topic) ? (r) => r.topics.includes(topic) : (r) => r.topics.some((t) => t.includes(topic));
 }
 
 // ---------------------------------------------------------------- sidebar
@@ -134,12 +150,13 @@ function filtered() {
   const dupes = $("#f-dupes").checked, hideArchived = $("#f-archived").checked;
   const minStars = Number($("#f-stars").value) || 0;
   const minForks = Number($("#f-forks").value) || 0;
-  const viewFn = viewFilter();
+  const viewFn = viewFilter(), topicFn = topicFilter();
   const repos = state.repos.filter((r) =>
     viewFn(r)
     && (!starred || r.starred === (starred === "yes"))
     && (!cloned || (r.clones > 0) === (cloned === "yes"))
     && (!lang || r.language === lang)
+    && topicFn(r)
     && (!minStars || r.stars >= minStars)  // an unknown star count never matches
     && (!minForks || r.forks >= minForks)
     && (!dupes || r.clones > 1)
@@ -182,6 +199,7 @@ function groupKeys(r, by) {
   switch (by) {
     case "list": return r.list_ids.length ? r.list_ids.map((id) => state.listById.get(id)?.name ?? "?") : ["(no list)"];
     case "language": return [r.language || "(none)"];
+    case "topic": return r.topics.length ? r.topics : ["(no topic)"];
     case "owner": return [owner(r)];
     case "cloned": return [r.clones > 1 ? "Duplicate clones" : r.clones === 1 ? "Cloned" : "Not cloned"];
     case "year": return [yearOf(r.pushed_at)];
@@ -472,7 +490,9 @@ function render() {
   } else {
     const groups = new Map();
     for (const r of repos) for (const k of groupKeys(r, by)) (groups.get(k) || groups.set(k, []).get(k)).push(r);
-    const names = [...groups.keys()].sort((a, b) => (a.startsWith("(") - b.startsWith("(")) || a.localeCompare(b));
+    const bySize = by === "topic";  // thousands of topics, most with a single repo: biggest first
+    const names = [...groups.keys()].sort((a, b) => (a.startsWith("(") - b.startsWith("("))
+      || (bySize && groups.get(b).length - groups.get(a).length) || a.localeCompare(b));
     for (const name of names) {
       const items = groups.get(name), key = by + ":" + name, closed = state.collapsed.has(key);
       rows.push(() => el("tr", { class: "group", onclick: () => { closed ? state.collapsed.delete(key) : state.collapsed.add(key); render(); } },
@@ -921,7 +941,7 @@ $("#list-delete").addEventListener("click", async () => {
 // ---------------------------------------------------------------- wiring
 
 let searchTimer;
-for (const id of ["#q", "#f-stars", "#f-forks", "#f-min", "#f-max"]) {
+for (const id of ["#q", "#f-topic", "#f-stars", "#f-forks", "#f-min", "#f-max"]) {
   $(id).addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(render, 120); });
 }
 for (const id of ["#f-starred", "#f-cloned", "#f-lang", "#group", "#f-dupes", "#f-archived"]) $(id).addEventListener("change", render);

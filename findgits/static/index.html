@@ -36,6 +36,10 @@
         <select id="f-cloned"><option value="">any</option><option value="yes">yes</option><option value="no">no</option></select>
       </label>
       <label>Language <select id="f-lang"><option value="">any</option></select></label>
+      <label title="Only repos with this GitHub topic">Topic
+        <input id="f-topic" type="search" list="topics" placeholder="any" autocomplete="off">
+      </label>
+      <datalist id="topics"></datalist>
       <label title="Only repos with at least this many stars on GitHub">Min stars
         <input id="f-stars" type="number" min="0" step="1" placeholder="any">
       </label>
@@ -45,6 +49,7 @@
       <label>Group by
         <select id="group">
           <option value="">none</option><option value="list">list</option><option value="language">language</option>
+          <option value="topic">topic</option>
           <option value="owner">owner</option><option value="cloned">clone status</option><option value="year">last push year</option>
           <option value="updated">last updated year</option><option value="created">created year</option><option value="starred">starred year</option>
         </select>
