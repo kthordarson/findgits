@@ -83,14 +83,12 @@ def _git(path: str, *args: str) -> str | None:
         "GIT_TERMINAL_PROMPT": "0",
     }
     try:
-        r = subprocess.run(
-            ["git", "-C", path, *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace", timeout=120
-        )
+        r = subprocess.run(["git", "-C", path, *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace", timeout=120)
     except (OSError, subprocess.TimeoutExpired) as e:
         logger.warning(f"git {args[0]} failed in {path}: {e}")
         return None
     if r.returncode:
-        logger.debug(f"git {args[0]} in {path}: exit {r.returncode} {r.stderr.strip()[:200]}")
+        logger.warning(f"git {args[0]} in {path}: exit {r.returncode} stderr: {r.stderr.strip()[:300]}")
         return None
     return r.stdout.rstrip("\n")  # tabs matter: a trailing field can be empty
 

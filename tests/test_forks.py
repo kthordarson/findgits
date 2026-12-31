@@ -6,7 +6,7 @@ from unittest.mock import patch
 import httpx
 from sqlalchemy import select
 
-from findgits.forks import refresh_parents, sync_forks
+from findgits.forks import _batches, refresh_parents, sync_forks
 from findgits.github import NO_ACCESS, TIMED_OUT, Comparison, GitHub, GitHubError, fork_to_row
 from findgits.models import Repo, utcnow
 from findgits.sync import sync_stars
@@ -17,8 +17,12 @@ from .fakes import FakeGitHub, memory_db, node
 
 class ForkGitHub(FakeGitHub):
     counts: dict = {}  # noqa: RUF012
+    fail_after = None
 
-    def fork_lists(self, names, each):
+    def fork_lists(self, counts, each):
+        names = list(counts)
+        if self.fail_after is not None and sum(c[0] == "fork_lists" for c in self.calls) >= self.fail_after:
+            raise GitHubError("gone")
         self.calls.append(("fork_lists", tuple(names), each))
         return {n: NO_ACCESS if n == "b/blocked" else [fork_to_row(node(f"fan{i}/x", stargazerCount=9 - i)) for i in range(3)] for n in names}
 
@@ -47,18 +51,36 @@ class ForksTest(unittest.TestCase):
     def repo(self, name) -> Repo:
         return self.session.scalars(select(Repo).where(Repo.full_name == name)).one()
 
-    def test_sync_in_steps_until_done_then_only_after_a_week(self):
-        first = sync_forks(self.session, self.gh, limit=2)
+    @patch("findgits.forks.REPOS_PER_REQUEST", 2)
+    def test_sync_in_steps_until_done_then_only_after_a_month(self):
+        first = sync_forks(self.session, self.gh, seconds=0)
         self.assertEqual(first, {"loaded": 1, "failed": 1, "remaining": 1})
-        self.assertEqual(sync_forks(self.session, self.gh, limit=2), {"loaded": 1, "failed": 0, "remaining": 0})
+        self.assertEqual(sync_forks(self.session, self.gh, seconds=0), {"loaded": 1, "failed": 0, "remaining": 0})
         self.assertEqual(sync_forks(self.session, self.gh), {"loaded": 0, "failed": 0, "remaining": 0})
         asked = [n for call in self.gh.calls if call[0] == "fork_lists" for n in call[1]]
         self.assertEqual(sorted(asked), ["a/one", "b/blocked", "me/fork"])  # each once, and not the one without forks
         self.assertEqual([f["stars"] for f in self.repo("a/one").fork_list], [9, 8, 7])
 
-        self.repo("a/one").forks_fetched_at = utcnow() - timedelta(days=8)
+        self.repo("a/one").forks_fetched_at = utcnow() - timedelta(days=31)
         self.session.commit()
         self.assertEqual(sync_forks(self.session, self.gh)["loaded"], 1)
+
+    @patch("findgits.forks.REPOS_PER_REQUEST", 1)
+    def test_an_error_keeps_what_was_loaded_before_it(self):
+        self.gh.fail_after = 1
+        with self.assertRaises(GitHubError):
+            sync_forks(self.session, self.gh)
+        self.session.rollback()
+        self.gh.fail_after = None
+        self.assertEqual(sync_forks(self.session, self.gh), {"loaded": 1, "failed": 1, "remaining": 0})  # 3 repos in all
+
+    def test_requests_are_sized_by_expected_forks(self):
+        def repo(forks):
+            return Repo(forks=forks)
+
+        sizes = [[r.forks for r in batch] for batch in _batches([repo(n) for n in (5000, 11, 10, 30, 1, 9, 9999, 3)])]
+        self.assertEqual(sizes, [[5000, 11, 10, 30, 1, 9], [9999, 3]])  # 20 + 20 + 10 + 20 + 1 + 9 = 80
+        self.assertEqual([len(b) for b in _batches([repo(1)] * 45)], [20, 20, 5])
 
     def test_parents(self):
         self.gh.counts = {"me:main": Comparison(2, 30)}
@@ -103,10 +125,43 @@ class ForkListsTest(unittest.TestCase):
             return httpx.Response(200, json={"data": {f"r{i}": {"id": i, "starred": starred, "active": active} for i in range(aliases)}})
 
         gh = GitHub("token", transport=httpx.MockTransport(handler))
-        found = gh.fork_lists(["o/a", "o/huge", "o/b"], 25)
+        found = gh.fork_lists({"o/a": 99, "o/huge": 99, "o/b": 99}, 25)
         self.assertEqual(found["o/huge"], TIMED_OUT)
         self.assertEqual([f["name"] for f in found["o/a"]], ["y/r", "x/r"])
         self.assertEqual(found["o/b"], found["o/a"])
+
+    def test_second_order_is_only_asked_for_when_it_can_add_forks(self, _sleep):
+        def handler(request):
+            query = json.loads(request.content)["query"]
+            self.assertEqual((query.count("STARGAZERS"), query.count("PUSHED_AT")), (2, 1))
+            return httpx.Response(200, json={"data": {f"r{i}": {"id": i, "starred": {"nodes": [node("x/r")]}} for i in range(2)}})
+
+        found = GitHub("token", transport=httpx.MockTransport(handler)).fork_lists({"o/few": 25, "o/many": 26}, 25)
+        self.assertEqual([len(f) for f in found.values()], [1, 1])
+
+    def test_something_went_wrong_is_retried(self, _sleep):
+        replies = []
+
+        def handler(request):
+            replies.append(json.loads(request.content)["query"].count("repository("))
+            if len(replies) < 4:  # status 200, no path: seen when a query is too heavy
+                error = {"message": "Something went wrong while executing your query on 2026-12-31T11:31:08Z."}
+                return httpx.Response(200, json={"data": None, "errors": [error]})
+            return httpx.Response(200, json={"data": {f"r{i}": {"id": i} for i in range(replies[-1])}})
+
+        found = GitHub("token", transport=httpx.MockTransport(handler)).fork_lists({"o/a": 9, "o/b": 9}, 25)
+        self.assertEqual((found, replies), ({"o/a": [], "o/b": []}, [2, 1, 1, 1, 1]))
+
+    def test_mutations_are_not_repeated(self, _sleep):
+        calls = []
+
+        def handler(request):
+            calls.append(1)
+            return httpx.Response(200, json={"errors": [{"message": "Something went wrong while executing your query"}]})
+
+        with self.assertRaisesRegex(GitHubError, "Something went wrong"):
+            GitHub("token", transport=httpx.MockTransport(handler)).create_list("x")
+        self.assertEqual(len(calls), 1)
 
     def test_resource_limit_is_retried_with_fewer_repos(self, _sleep):
         def handler(request):
@@ -117,7 +172,7 @@ class ForkListsTest(unittest.TestCase):
             return httpx.Response(200, json={"data": {f"r{i}": {"id": i, "starred": None, "active": None} for i in range(aliases)}})
 
         gh = GitHub("token", transport=httpx.MockTransport(handler))
-        self.assertEqual(gh.fork_lists([f"o/{i}" for i in range(8)], 25), {f"o/{i}": [] for i in range(8)})
+        self.assertEqual(gh.fork_lists({f"o/{i}": 99 for i in range(8)}, 25), {f"o/{i}": [] for i in range(8)})
 
 
 if __name__ == "__main__":

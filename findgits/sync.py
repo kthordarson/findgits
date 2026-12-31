@@ -141,11 +141,7 @@ def sync_lists(session: Session, gh: GitHub) -> dict:
         lst.repos = [index.get_github(item["nameWithOwner"], item["id"]) for item in data["items"]]
         after = {r.key for r in lst.repos}
         added, dropped = sorted(after - before), sorted(before - after)
-        logger.debug(
-            f"list {lst.name!r}: {len(after)} repos, +{len(added)} -{len(dropped)}"
-            + (f" added: {_names(added)}" if added else "")
-            + (f" removed: {_names(dropped)}" if dropped else "")
-        )
+        logger.debug(f"list {lst.name!r}: {len(after)} repos, +{len(added)} -{len(dropped)}" + (f" added: {_names(added)}" if added else "") + (f" removed: {_names(dropped)}" if dropped else ""))
         memberships += len(lst.repos)
         session.flush()
         keep.add(lst.id)

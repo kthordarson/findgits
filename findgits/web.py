@@ -235,7 +235,7 @@ def create_app(Session: sessionmaker, github_factory: Callable[[], GitHub] = Git
 
     @app.post("/api/forks/sync")
     def api_sync_forks():
-        """Loads the forks of a limited number of repos, so no request takes too long: repeat while "remaining" > 0."""
+        """Loads forks for about half a minute, so no request takes too long: repeat while "remaining" > 0."""
         body()
         with gh() as client, Session() as s:
             return jsonify(sync_forks(s, client))

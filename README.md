@@ -43,7 +43,7 @@ python -m findgits sync          # attaches GitHub ids to lists so they become e
 
 ## Web UI
 
-- Sort by any column, filter by text / starred / cloned / language / minimum stars / duplicates / archived,
+- Sort by any column, filter by text / starred / cloned / language / minimum stars / minimum forks / duplicates / archived,
   and group by list, language, owner, clone status or push year.
 - Choose which columns are shown under Options (remembered per browser): everything known about a repo,
   its local clone and its forks. Drag the edge of a column header to resize it, double-click it to reset.
@@ -61,15 +61,16 @@ Lists marked `local` came from a migration and become editable after the next `s
 
 ### Forks
 
-A sync loads the forks of every repo: the 25 most starred and the 25 most recently pushed ones, with their
-stars, forks, open issues, size and last push. The first time takes a while. It works in steps, so an
-interrupted sync continues with the next one, and forks are loaded again after a week. `sync --no-forks`
+A sync loads the forks of every repo: the 10 most starred and the 10 most recently pushed ones, with their
+stars, forks, open issues, size and last push. The first time is slow, GitHub needs
+roughly 25 minutes for 2,500 repos. Progress is saved all the time, so an interrupted sync continues with
+the next one. Forks are loaded again after 30 days. `sync --no-forks`
 skips it.
 
 "Show forks…" in a repo's details, or a number in the Forks column, opens them in a table that can be
 searched and sorted, much like [active-forks](https://techgaun.github.io/active-forks/index.html). Commits
 ahead/behind take a GitHub request per fork, so they are counted when you look: the first 24 by themselves,
-the rest with "Compare all shown". "Reload from GitHub" fetches up to 200 forks of that one repo.
+the rest with "Compare all shown". "Reload from GitHub" fetches up to 100 forks of that one repo.
 
 ### Clones compared with GitHub
 

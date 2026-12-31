@@ -1,47 +1,53 @@
 """Forks of the repos we track, and the parents of the repos that are forks themselves.
 
 A popular repo can have 100,000 forks, so only the most starred and the most recently pushed ones are
-kept. They are loaded in chunks that are committed one by one: a sync that is cut short continues where
-it stopped. Counting the commits a fork is ahead or behind takes a request per fork, so that is only
+kept. Every request is committed: a sync that is cut short continues where it stopped. Counting the commits a fork is ahead or behind takes a request per fork, so that is only
 done for the forks someone looks at.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import time
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 from loguru import logger
-from sqlalchemy import func, or_, select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from .github import Comparison, GitHub, GitHubError, parse_time
 from .models import Repo, utcnow
 
-SYNC_EACH = 25  # most starred + most recently pushed, per repo
-REFRESH_EACH = 100  # the same, when one repo is loaded on request
-MAX_AGE = timedelta(days=7)
+# GitHub needs about 40 ms per fork and gives up after 10 s
+SYNC_EACH = 10  # most starred + most recently pushed, per repo
+REFRESH_EACH = 50  # the same, when one repo is loaded on request
+FORKS_PER_REQUEST = 80
+REPOS_PER_REQUEST = 20
+MAX_AGE = timedelta(days=30)
 
 
-def sync_forks(session: Session, gh: GitHub, limit: int = 50) -> dict:
-    """Load the forks of up to `limit` repos that have none loaded yet, or not in the last week.
+def sync_forks(session: Session, gh: GitHub, seconds: float = 30) -> dict:
+    """Load the forks of repos that have none loaded yet, or not lately, for about `seconds`.
 
-    Returns {"loaded", "failed", "remaining"}; call again while there are repos remaining.
+    Commits after every request. Returns {"loaded", "failed", "remaining"}; call again while there are repos remaining.
     """
+    started = time.monotonic()
     due = (
         Repo.host == "github.com",
         Repo.gh_status == "ok",
         Repo.forks > 0,
         or_(Repo.forks_fetched_at.is_(None), Repo.forks_fetched_at < utcnow() - MAX_AGE),
     )
-    total = session.scalar(select(func.count()).select_from(Repo).where(*due)) or 0
     order = (Repo.forks_fetched_at.is_not(None), Repo.forks_fetched_at, Repo.is_starred.desc(), Repo.id)
-    repos = session.scalars(select(Repo).where(*due).order_by(*order).limit(limit)).all()
-    result = {"loaded": 0, "failed": 0, "remaining": total - len(repos)}
-    if repos:
-        found = gh.fork_lists([r.full_name for r in repos], SYNC_EACH)
-        for repo in repos:
+    repos = list(session.scalars(select(Repo).where(*due).order_by(*order)))
+    result = {"loaded": 0, "failed": 0, "remaining": len(repos)}
+    logger.debug(f'syncforks: {len(repos)} repos to check')
+    for batch in _batches(repos):
+        if result["loaded"] + result["failed"] and time.monotonic() - started > seconds:
+            break
+        found = gh.fork_lists({r.full_name: r.forks for r in batch}, SYNC_EACH)
+        for repo in batch:
             forks = found.get(repo.full_name)
             # a failure counts as fetched too, or the same repo would be asked for forever
             repo.forks_fetched_at = utcnow()
@@ -51,14 +57,30 @@ def sync_forks(session: Session, gh: GitHub, limit: int = 50) -> dict:
             else:
                 logger.warning(f"no forks loaded for {repo.full_name}: {forks}")
                 result["failed"] += 1
+            result["remaining"] -= 1
         session.commit()
     logger.info(f"forks synced: {result}")
     return result
 
 
+def _batches(repos: list[Repo]) -> Iterator[list[Repo]]:
+    """Group repos so that each request returns about FORKS_PER_REQUEST forks."""
+    batch: list[Repo] = []
+    size = 0
+    for repo in repos:
+        expected = repo.forks if repo.forks <= SYNC_EACH else 2 * SYNC_EACH
+        if batch and (size + expected > FORKS_PER_REQUEST or len(batch) == REPOS_PER_REQUEST):
+            yield batch
+            batch, size = [], 0
+        batch.append(repo)
+        size += expected
+    if batch:
+        yield batch
+
+
 def refresh_forks(session: Session, gh: GitHub, repo: Repo) -> None:
     """Load the forks of one repo now."""
-    forks = gh.fork_lists([repo.full_name], REFRESH_EACH)[repo.full_name]
+    forks = gh.fork_lists({repo.full_name: repo.forks or 0}, REFRESH_EACH)[repo.full_name]
     if not isinstance(forks, list):
         raise GitHubError(f"cannot load the forks of {repo.full_name}: {forks}")
     repo.fork_list = forks

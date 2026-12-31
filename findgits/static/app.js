@@ -133,6 +133,7 @@ function filtered() {
   const starred = $("#f-starred").value, cloned = $("#f-cloned").value, lang = $("#f-lang").value;
   const dupes = $("#f-dupes").checked, hideArchived = $("#f-archived").checked;
   const minStars = Number($("#f-stars").value) || 0;
+  const minForks = Number($("#f-forks").value) || 0;
   const viewFn = viewFilter();
   const repos = state.repos.filter((r) =>
     viewFn(r)
@@ -140,6 +141,7 @@ function filtered() {
     && (!cloned || (r.clones > 0) === (cloned === "yes"))
     && (!lang || r.language === lang)
     && (!minStars || r.stars >= minStars)  // an unknown star count never matches
+    && (!minForks || r.forks >= minForks)
     && (!dupes || r.clones > 1)
     && (!hideArchived || !r.archived)
     && (!q || r.full_name.toLowerCase().includes(q) || (r.description || "").toLowerCase().includes(q)
@@ -914,7 +916,7 @@ $("#list-delete").addEventListener("click", async () => {
 // ---------------------------------------------------------------- wiring
 
 let searchTimer;
-for (const id of ["#q", "#f-stars", "#f-min", "#f-max"]) {
+for (const id of ["#q", "#f-stars", "#f-forks", "#f-min", "#f-max"]) {
   $(id).addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(render, 120); });
 }
 for (const id of ["#f-starred", "#f-cloned", "#f-lang", "#group", "#f-dupes", "#f-archived"]) $(id).addEventListener("change", render);
@@ -924,7 +926,7 @@ $("#new-list-btn").addEventListener("click", () => openListDialog());
 
 // In steps, because the first time takes long. Closing the page is fine: the next sync continues.
 async function syncForks(synced) {
-  let loaded = 0, res;
+  let loaded = 0, failed = 0, res;
   do {
     setStatus(`${synced}. Loading forks${res ? `: ${loaded.toLocaleString()} repos done, ${res.remaining.toLocaleString()} to go` : ""}…`);
     try { res = await api("POST", "/api/forks/sync"); }
@@ -933,7 +935,9 @@ async function syncForks(synced) {
       throw e;
     }
     loaded += res.loaded;
+    failed += res.failed;
   } while (res.remaining);
+  if (failed) console.warn(`no forks loaded for ${failed} repos, see the server log`);
   return loaded;
 }
 

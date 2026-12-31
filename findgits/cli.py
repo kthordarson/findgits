@@ -49,8 +49,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("sync", help="fetch stars and lists from GitHub")
     s.add_argument("--no-lists", action="store_true", help="skip star lists")
+    s.add_argument("--no-stars", action="store_true", help="skip starred repos")
     s.add_argument("--no-metadata", action="store_true", help="skip fetching metadata for non-starred repos")
     s.add_argument("--no-forks", action="store_true", help="skip loading the forks of each repo (slow the first time)")
+    s.add_argument("--forks", action="store_true", help="load the forks of each repo (slow the first time)")
 
     s = sub.add_parser("scan", help="scan folders for git checkouts")
     s.add_argument("paths", nargs="+", type=Path)
@@ -146,8 +148,13 @@ def main(argv: list[str] | None = None) -> int:
             match args.command:
                 case "sync":
                     with GitHub.from_env() as gh:
-                        with step("sync stars"):
-                            sync_stars(session, gh)
+                        if args.forks:
+                            with step("load forks"):
+                                while sync_forks(session, gh)["remaining"]:
+                                    pass
+                        if not args.no_stars:
+                            with step("sync stars"):
+                                sync_stars(session, gh)
                         if not args.no_lists:
                             with step("sync lists"):
                                 sync_lists(session, gh)

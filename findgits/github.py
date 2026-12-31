@@ -95,6 +95,8 @@ class GitHubTimeout(GitHubError):
 NOT_FOUND = "not_found"
 NO_ACCESS = "no_access"
 TIMED_OUT = "timed_out"  # only from _repo_batches with skip_timeouts
+# Errors that come with status 200 when a query is too heavy; asking again, or for less, helps
+OVERLOAD_MESSAGES = ("something went wrong while executing your query", "resource limits")
 LIST_MUTATIONS = {"createUserList", "updateUserList", "deleteUserList", "updateUserListsForItem"}
 LIST_TOKEN_HINT = 'to edit star lists, use a classic token with the "user" scope, then restart findgits'
 
@@ -146,28 +148,28 @@ class GitHub:
         retry with a smaller query instead of repeating the same one."""
         what = f"{method} {url}" + (f" [{label}]" if label else "")
         for attempt in range(self.max_retries + 1):
-            logger.debug(f"-> {what}" + (f" (attempt {attempt + 1}/{self.max_retries + 1})" if attempt else ""))
             started = time.monotonic()
+            # logger.debug(f"-> {what} " + (f" (attempt {attempt + 1}/{self.max_retries + 1})" if attempt else ""))
             try:
                 r = self.client.request(method, url, **kwargs)
             except httpx.TransportError as e:
-                logger.warning(f"<- {what} failed after {time.monotonic() - started:.2f}s: {type(e).__name__}: {e}")
+                logger.warning(f"{what} failed after {time.monotonic() - started:.2f}s: {type(e).__name__}: {e}")
                 if attempt == self.max_retries:
                     raise GitHubError(f"network error: {e}") from e
                 logger.warning(f"network error on {what} ({type(e).__name__}), retrying in {2**attempt}s")
                 time.sleep(2**attempt)
                 continue
             elapsed = time.monotonic() - started
-            logger.debug(f"<- {r.status_code} {what} in {elapsed:.2f}s, {len(r.content) / 1024:.1f} KB{self._quota(r)}")
+            logger.debug(f"{what} {r.status_code} {what} in {elapsed:.2f}s, {len(r.content) / 1024:.1f} KB {self._quota(r)}" + (f" (attempt {attempt + 1}/{self.max_retries + 1})" if attempt else ""))
             if r.status_code in (502, 503, 504):
+                logger.warning(f"GitHub {r.status_code} on {what} after {elapsed:.1f}s, retrying in {2**attempt}s" + (f" (attempt {attempt + 1}/{self.max_retries + 1})" if attempt else ""))
                 if retry_gateway and attempt < self.max_retries:
-                    logger.warning(f"GitHub {r.status_code} on {what} after {elapsed:.1f}s, retrying in {2**attempt}s")
                     time.sleep(2**attempt)
                     continue
                 raise GitHubTimeout(f"GitHub {r.status_code} {r.reason_phrase} after {elapsed:.1f}s (GitHub timed out building the response)")
             if r.status_code in (403, 429):
                 wait = self._rate_limit_wait(r)
-                logger.warning(f"{r.status_code} headers: {self._headers_of_interest(r)} body: {r.text[:500]}")
+                logger.warning(f"{r.status_code} headers: {self._headers_of_interest(r)} body: {r.text[:500]} waiting: {wait}")
                 if wait is not None and wait <= 60 and attempt < self.max_retries:
                     logger.warning(f"rate limited, waiting {wait:.0f}s")
                     time.sleep(wait)
@@ -177,7 +179,7 @@ class GitHub:
             if r.status_code == 404:
                 raise GitHubNotFound(f"GitHub 404: {url}")
             if r.status_code >= 400:
-                logger.warning(f"error body: {r.text[:1000]}")
+                logger.warning(f"{what} error body: {r.text[:1000]} for url {url}")
                 detail = r.reason_phrase if "html" in r.headers.get("content-type", "") else r.text[:300]
                 raise GitHubError(f"GitHub {r.status_code}: {detail}")
             return r
@@ -203,14 +205,24 @@ class GitHub:
         return None
 
     def graphql_partial(self, query: str, variables: dict | None = None, retry_gateway: bool = True, label: str = "") -> tuple[dict, list[dict]]:
-        """Run a query and return (data, errors): GraphQL can answer with data and errors together."""
+        """Run a query and return (data, errors): GraphQL can answer with data and errors together.
+
+        Raises GitHubTimeout if GitHub was overloaded by the query, after a few retries if retry_gateway is set.
+        """
         if variables:
             logger.debug(f"graphql [{label}] variables: {variables}")
-        body = self._request("POST", "/graphql", retry_gateway=retry_gateway, label=label, json={"query": query, "variables": variables or {}}).json()
-        errors = body.get("errors") or []
-        if errors:
-            logger.warning(f"graphql [{label}] returned {len(errors)} error(s): {json.dumps(errors)[:1500]}")
-        return body.get("data") or {}, errors
+        # never repeat a mutation: it may have worked in spite of the error
+        attempts = self.max_retries if retry_gateway and not query.lstrip().startswith("mutation") else 1
+        for attempt in range(attempts):
+            body = self._request("POST", "/graphql", retry_gateway=retry_gateway, label=label, json={"query": query, "variables": variables or {}}).json()
+            errors = body.get("errors") or []
+            if errors:
+                logger.warning(f"graphql [{label}] returned {len(errors)} error(s): {json.dumps(errors)[:1500]}")
+            if not any(m in str(e.get("message")).lower() for e in errors for m in OVERLOAD_MESSAGES):
+                return body.get("data") or {}, errors
+            if attempt + 1 < attempts:
+                time.sleep(2**attempt)
+        raise GitHubTimeout(_error_text(errors))
 
     def graphql(self, query: str, variables: dict | None = None, retry_gateway: bool = True, label: str = "") -> dict:
         data, errors = self.graphql_partial(query, variables, retry_gateway=retry_gateway, label=label)
@@ -227,7 +239,7 @@ class GitHub:
         path: list[str],
         variables: dict | None = None,
         cursor: str | None = None,
-        page_size: int = 50,
+        page_size: int = 70,
         min_page_size: int = 10,
         label: str = "",
     ) -> Iterator[dict]:
@@ -307,15 +319,9 @@ class GitHub:
                 owner, _, name = full_name.partition("/")
                 fields.append(f"r{n}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ {fields_of(full_name)} }}")
             try:
-                data, errors = self.graphql_partial(
-                    fragments + "query {\n" + "\n".join(fields) + "\n}",
-                    retry_gateway=size <= min_size,
-                    label=f"repository x{len(chunk)} from #{i + 1}",
-                )
-                if any("resource limits" in str(e.get("message")).lower() for e in errors):
-                    raise GitHubTimeout(_error_text(errors))  # same cause and cure: ask for less at once
+                data, errors = self.graphql_partial(fragments + "query {\n" + "\n".join(fields) + "\n}", retry_gateway=size <= min_size, label=f"repository x{len(chunk)} from #{i + 1}",)
             except GitHubTimeout as e:
-                logger.warning(f"GitHub timed out for batch starting at #{i + 1}: {e} size: {size} chunk: {chunk}")
+                logger.warning(f"GitHub timed out for batch starting at #{i + 1}: {e} size: {size} chunk: {chunk} full_names: {len(full_names)} fragments: {fragments} what: {what} batch: {i // size + 1} {batch}")
                 if size <= min_size:
                     if not skip_timeouts:
                         raise
@@ -323,11 +329,12 @@ class GitHub:
                     i += 1
                     continue
                 size = max(min_size, size // 2)
-                logger.warning(f"[repository batch] GitHub timed out, retrying with batches of {size}")
+                # logger.warning(f"[repository batch] GitHub timed out, retrying with batches size {size}")
                 continue
             per_repo: dict[str, dict] = {}
             general = []
             for e in errors:
+                logger.warning(f'GraphQL error: {e}')
                 alias = (e.get("path") or [None])[0]
                 if isinstance(alias, str) and alias.startswith("r") and alias[1:].isdigit() and int(alias[1:]) < len(chunk):
                     per_repo[alias] = e
@@ -342,12 +349,12 @@ class GitHub:
                 e = per_repo.get(f"r{n}", {})
                 out[full_name] = NOT_FOUND if e.get("type", "NOT_FOUND") == "NOT_FOUND" else NO_ACCESS
                 if e.get("type") not in (None, "NOT_FOUND"):
-                    logger.debug(f"no access to {full_name}: {e.get('type')} {e.get('message')}")
+                    logger.warning(f"no access to {full_name}: {e.get('type')} {e.get('message')}")
             for status in (NOT_FOUND, NO_ACCESS):
                 if names := [name for name in chunk if out[name] == status]:
-                    logger.debug(f"{status} ({len(names)}): {', '.join(names)}")
+                    logger.warning(f"{status} ({len(names)}): {', '.join(names)}")
             i += len(chunk)
-            logger.info(f"fetched {what} for {i}/{len(full_names)} repos")
+            logger.info(f"fetched {what} for {i}/{len(full_names)} repos. ")
         return out
 
     def branches(self, wanted: dict[str, list[str]], batch: int = 25) -> dict[str, dict | str]:
@@ -364,6 +371,7 @@ class GitHub:
             return f'defaultBranchRef {{ {BRANCH_FIELDS} }} refs(refPrefix: "refs/heads/", first: 100) {{ totalCount nodes {{ {BRANCH_FIELDS} }} }} {extra}'
 
         out: dict[str, dict | str] = {}
+        logger.debug(f'fetching branches for repos: {len(wanted)} batch size: {batch}')
         for full_name, node in self._repo_batches(list(wanted), fields, "", batch, "branches").items():
             if isinstance(node, str):
                 out[full_name] = node
@@ -383,6 +391,7 @@ class GitHub:
         """The repo each fork was forked from: {name, stars, pushed_at, branch}; None if there is none or it cannot be read."""
         fields = "id parent { nameWithOwner stargazerCount pushedAt defaultBranchRef { name } }"
         out: dict[str, dict | None] = {}
+        logger.debug(f'fetching parents for repos: {len(full_names)}')
         for full_name, node in self._repo_batches(full_names, lambda _: fields, "", 50, "fork parents").items():
             parent = node.get("parent") if isinstance(node, dict) else None
             out[full_name] = parent and {
@@ -393,17 +402,24 @@ class GitHub:
             }
         return out
 
-    def fork_lists(self, full_names: list[str], each: int, batch: int = 10) -> dict[str, list[dict] | str]:
+    def fork_lists(self, fork_counts: dict[str, int], each: int) -> dict[str, list[dict] | str]:
         """The `each` most starred and `each` most recently pushed forks per repo, most starred first.
 
+        fork_counts: full name -> number of forks. Asks for all repos in one request, less at a time if that is too much.
         Repos without data map to NOT_FOUND, NO_ACCESS or TIMED_OUT.
         """
-        fields = "id " + " ".join(
-            f"{alias}: forks(first: {each}, orderBy: {{field: {order}, direction: DESC}}) {{ nodes {{ ...ForkFields }} }}"
-            for alias, order in (("starred", "STARGAZERS"), ("active", "PUSHED_AT"))
-        )
+
+        def fields(full_name: str) -> str:
+            orders = [("starred", "STARGAZERS"), ("active", "PUSHED_AT")]
+            if fork_counts[full_name] <= each:  # the first order already has them all
+                orders.pop()
+            return "id " + " ".join(
+                f"{alias}: forks(first: {each}, orderBy: {{field: {order}, direction: DESC}}) {{ nodes {{ ...ForkFields }} }}" for alias, order in orders
+            )
+
         out: dict[str, list[dict] | str] = {}
-        for full_name, node in self._repo_batches(full_names, lambda _: fields, FORK_FIELDS, batch, "forks", skip_timeouts=True).items():
+        logger.debug(f'fetching forks for repos: {len(fork_counts)} batch size: {max(1, len(fork_counts))}')
+        for full_name, node in self._repo_batches(list(fork_counts), fields, FORK_FIELDS, max(1, len(fork_counts)), "forks", skip_timeouts=True).items():
             if isinstance(node, str):
                 out[full_name] = node
                 continue
