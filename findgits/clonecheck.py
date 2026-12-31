@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from .github import Comparison, GitHub, GitHubError, parse_time
 from .gitlocal import read_git_info
-from .models import LocalClone, Repo, utcnow
+from .models import LocalClone, utcnow
 
 UP_TO_DATE = "up_to_date"
 AHEAD = "ahead"
@@ -330,23 +330,3 @@ def check_clones(session: Session, gh: GitHub | None, repo_id: int | None = None
     result |= Counter(row.sync_state for row, _ in clones)
     logger.info(f"clones checked: {result}")
     return result
-
-
-def refresh_parents(session: Session, gh: GitHub) -> int:
-    """Look up what each fork was forked from. Returns the number of forks with a known parent."""
-    forks = session.scalars(select(Repo).where(Repo.is_fork, Repo.host == "github.com", Repo.gh_status == "ok")).all()
-    if not forks:
-        return 0
-    parents = gh.parents([r.full_name for r in forks])
-    found = 0
-    for repo in forks:
-        parent = parents.get(repo.full_name)
-        if not parent:  # deleted, private, or the token may not read it
-            continue
-        repo.parent_full_name = parent["nameWithOwner"]
-        repo.parent_stars = parent.get("stargazerCount")
-        repo.parent_pushed_at = parse_time(parent.get("pushedAt"))
-        found += 1
-    session.commit()
-    logger.info(f"fork parents: {found} of {len(forks)} known")
-    return found

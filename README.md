@@ -46,18 +46,30 @@ python -m findgits sync          # attaches GitHub ids to lists so they become e
 - Sort by any column, filter by text / starred / cloned / language / minimum stars / duplicates / archived,
   and group by list, language, owner, clone status or push year.
 - Choose which columns are shown under Options (remembered per browser): everything known about a repo,
-  its local clone and its forks.
+  its local clone and its forks. Drag the edge of a column header to resize it, double-click it to reset.
 - "Check clones" shows how each clone relates to GitHub, see below.
 - When grouping by owner, set a min and/or max number of repos per owner.
 - Sidebar views: all, starred, starred-but-unlisted, cloned, duplicate clones, and each list.
 - Click a repo for details, its local clones and their branches, its remote branches, its parent and
-  most starred forks, and checkboxes to change its lists.
+  forks, and checkboxes to change its lists.
 - In any view, tick several repos (shift-click for a range) and add them all to one or more lists,
   or unstar them all (asks for confirmation first).
 - Create, rename and delete lists; star or unstar repos.
 
 List and star edits go to GitHub first and are saved locally only if GitHub accepts them.
 Lists marked `local` came from a migration and become editable after the next `sync`.
+
+### Forks
+
+A sync loads the forks of every repo: the 25 most starred and the 25 most recently pushed ones, with their
+stars, forks, open issues, size and last push. The first time takes a while. It works in steps, so an
+interrupted sync continues with the next one, and forks are loaded again after a week. `sync --no-forks`
+skips it.
+
+"Show forks…" in a repo's details, or a number in the Forks column, opens them in a table that can be
+searched and sorted, much like [active-forks](https://techgaun.github.io/active-forks/index.html). Commits
+ahead/behind take a GitHub request per fork, so they are counted when you look: the first 24 by themselves,
+the rest with "Compare all shown". "Reload from GitHub" fetches up to 200 forks of that one repo.
 
 ### Clones compared with GitHub
 
@@ -81,6 +93,7 @@ needs attention most.
 | `gitlocal.py` | remote URL normalisation, reads `.git/config`/`HEAD` directly, one-pass folder stats |
 | `scanner.py` | finds checkouts, inspects them in a thread pool |
 | `clonecheck.py` | compares clones with their remote using git (read-only) and GitHub |
+| `forks.py` | loads forks and fork parents, counts commits ahead/behind |
 | `github.py` | GraphQL client: stars, lists, batched metadata, branches, forks, list/star mutations |
 | `sync.py` | upserts from GitHub and scans, rename handling, duplicate detection |
 | `reports.py` | CLI reports |

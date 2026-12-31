@@ -261,11 +261,15 @@ const COLUMN_GROUPS = [
     { key: "checked_at", label: "Clone checked", type: "date", width: 115 },
   ]],
   ["Forks", [
-    { key: "forks", label: "Forks", type: "num", width: 72 },
+    { key: "forks", label: "Forks", type: "num", width: 72, cell: (r) => (r.forks && canPick(r) ? el("button", { class: "link", title: "Show the forks",
+      onclick: (e) => { e.stopPropagation(); openForks(r); } }, r.forks.toLocaleString()) : r.forks ?? "") },
     { key: "fork", label: "Is a fork", type: "bool" },
     { key: "parent", label: "Forked from", width: 220, cell: (r) => githubLink(r.parent) },
     { key: "parent_stars", label: "Parent stars", type: "num", width: 105 },
     { key: "parent_pushed_at", label: "Parent pushed", type: "date", width: 115 },
+    { key: "parent_behind", label: "Behind parent", type: "num", width: 115 },
+    { key: "parent_ahead", label: "Ahead of parent", type: "num", width: 125 },
+    { key: "forks_fetched_at", label: "Forks loaded", type: "date", width: 110 },
   ]],
   ["Internal", [
     { key: "host", label: "Host", width: 130 },
@@ -301,20 +305,86 @@ function setColumns(keys) {
   render();
 }
 
-function renderHead() {
-  const columns = visibleColumns();
-  const elastic = columns.find((c) => c.key === "description") ?? columns.find((c) => c.locked);
-  const width = (c) => c.width ?? DEFAULT_WIDTH;
+// Widths set by dragging: key -> px
+const WIDTHS_STORAGE = "findgits.columnWidths";
+const MIN_WIDTH = 28;
+let customWidths = loadWidths();
+let resizing = false;
+
+function loadWidths() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(WIDTHS_STORAGE)) ?? {};
+    return new Map(COLUMNS.filter((c) => saved[c.key] >= MIN_WIDTH).map((c) => [c.key, Number(saved[c.key])]));
+  } catch { return new Map(); }
+}
+
+function saveWidths() {
+  try { localStorage.setItem(WIDTHS_STORAGE, JSON.stringify(Object.fromEntries(customWidths))); } catch { /* applies until reload */ }
+}
+
+const columnWidth = (c) => customWidths.get(c.key) ?? c.width ?? DEFAULT_WIDTH;
+
+// One column takes the spare width, until it gets a width of its own.
+function elasticColumn(columns) {
+  const c = columns.find((x) => x.key === "description") ?? columns.find((x) => x.locked);
+  return customWidths.has(c.key) ? null : c;
+}
+
+function applyWidths() {
+  const columns = visibleColumns(), elastic = elasticColumn(columns);
   const col = (px) => { const node = el("col"); if (px) node.style.width = `${px}px`; return node; };
-  $("#repos colgroup").replaceChildren(col(CHECKBOX_WIDTH), ...columns.map((c) => col(c === elastic ? 0 : width(c))));
-  $("#repos").style.minWidth = `${columns.reduce((sum, c) => sum + width(c), CHECKBOX_WIDTH)}px`;
-  $("#repos thead tr").replaceChildren($("#pick-all").closest("th"), ...columns.map((c) => el("th", {
+  $("#repos colgroup").replaceChildren(col(CHECKBOX_WIDTH), ...columns.map((c) => col(c === elastic ? 0 : columnWidth(c))));
+  const total = `${columns.reduce((sum, c) => sum + columnWidth(c), CHECKBOX_WIDTH)}px`;
+  $("#repos").style.minWidth = total;
+  $("#repos").style.width = elastic ? "100%" : total;  // at 100% the browser would stretch every column
+}
+
+function startResize(e, column) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const handle = e.target, startX = e.clientX;
+  const widthOf = (c) => $(`#repos th[data-sort="${c.key}"]`).offsetWidth;
+  const startWidth = widthOf(column), elastic = elasticColumn(visibleColumns());
+  const elasticWidth = elastic && widthOf(elastic);
+  const move = (ev) => {
+    if (!resizing && ev.clientX === startX) return;
+    resizing = true;
+    // pin the elastic column, or it would absorb the change and the edge would not follow the pointer
+    if (elastic) customWidths.set(elastic.key, elasticWidth);
+    customWidths.set(column.key, Math.max(MIN_WIDTH, Math.round(startWidth + ev.clientX - startX)));
+    applyWidths();
+  };
+  const stop = () => {
+    handle.removeEventListener("pointermove", move);
+    handle.removeEventListener("pointerup", stop);
+    handle.removeEventListener("pointercancel", stop);
+    if (resizing) saveWidths();
+    setTimeout(() => { resizing = false; });  // after the click that ends the drag, which must not sort
+    addRows();
+  };
+  handle.setPointerCapture(e.pointerId);
+  handle.addEventListener("pointermove", move);
+  handle.addEventListener("pointerup", stop);
+  handle.addEventListener("pointercancel", stop);
+}
+
+function resetWidth(column) {
+  customWidths.delete(column.key);
+  saveWidths();
+  applyWidths();
+}
+
+function renderHead() {
+  applyWidths();
+  $("#repos thead tr").replaceChildren($("#pick-all").closest("th"), ...visibleColumns().map((c) => el("th", {
     "data-sort": c.key, class: [c.class, c.type === "num" && "num"].filter(Boolean).join(" "), title: c.label,
     onclick: () => {
+      if (resizing) return;
       state.sort = { key: c.key, desc: state.sort.key === c.key ? !state.sort.desc : ["num", "date", "bool", "list"].includes(c.type) };
       render();
     },
-  }, c.head ?? c.label)));
+  }, c.head ?? c.label, el("span", { class: "resizer", title: "Drag to resize, double-click to reset",
+    onpointerdown: (e) => startResize(e, c), onclick: (e) => e.stopPropagation(), ondblclick: () => resetWidth(c) }))));
 }
 
 function openOptions() {
@@ -330,7 +400,7 @@ $("#options-columns").addEventListener("change", (e) => {
   e.target.checked ? keys.add(e.target.value) : keys.delete(e.target.value);
   setColumns(keys);
 });
-$("#options-reset").addEventListener("click", () => { setColumns(defaultColumns()); openOptions(); });
+$("#options-reset").addEventListener("click", () => { customWidths.clear(); saveWidths(); setColumns(defaultColumns()); openOptions(); });
 $("#options-all").addEventListener("click", () => { setColumns(new Set(COLUMNS.map((c) => c.key))); openOptions(); });
 renderHead();
 
@@ -622,31 +692,140 @@ function remoteBranches(r) {
 }
 
 function forksSection(r) {
-  const more = el("div", {}, el("button", { onclick: () => showForks(r, more) }, "Load from GitHub"));
   return [
     el("h3", {}, `Forks (${r.forks?.toLocaleString() ?? "?"})`),
     r.fork ? el("div", {}, "Forked from ", githubLink(r.parent) ?? "an unknown repo (deleted, private, or not synced yet)",
       r.parent ? el("span", { class: "muted" }, [r.parent_stars != null && ` · ★ ${r.parent_stars.toLocaleString()}`,
         r.parent_pushed_at && ` · pushed ${fmtDate(r.parent_pushed_at)}`].filter(Boolean).join("")) : null) : null,
-    r.fork || r.forks ? more : null,
+    r.fork && r.parent_ahead != null ? el("div", {}, r.parent_ahead || r.parent_behind
+      ? `${plural(r.parent_ahead, "commit")} ahead, ${r.parent_behind.toLocaleString()} behind` : "Up to date with it") : null,
+    r.forks ? el("div", { class: "actions" }, el("button", { onclick: () => openForks(r) }, "Show forks…")) : null,
   ];
 }
 
-async function showForks(r, target) {
-  const button = target.querySelector("button");
-  button.disabled = true;
-  try {
-    const f = await guarded("Loading forks", () => api("GET", `/api/repos/${r.id}/forks`));
-    target.replaceChildren(...[
-      f.ahead != null ? el("div", {}, f.ahead || f.behind
-        ? `${plural(f.ahead, "commit")} ahead of, ${plural(f.behind, "commit")} behind ${f.parent.nameWithOwner}` : `Up to date with ${f.parent.nameWithOwner}`) : null,
-      f.forks.length ? el("div", { class: "muted" }, "Most starred forks") : el("div", { class: "muted" }, "No public forks."),
-      f.forks.length ? el("table", { class: "branches" }, el("tbody", {}, f.forks.map((x) => el("tr", {},
-        el("td", {}, link(x.url, x.nameWithOwner)), el("td", { class: "num" }, `★ ${x.stargazerCount.toLocaleString()}`),
-        el("td", { class: "num muted", title: "last push" }, fmtDate(x.pushedAt)))))) : null,
-    ].filter(Boolean));
-  } catch { button.disabled = false; }  // guarded shows the error
+// ---------------------------------------------------------------- forks dialog
+
+const AUTO_COMPARE = 24;  // forks compared without asking: each one costs a GitHub request
+const COMPARE_CHUNK = 8;
+const FORK_COLUMNS = [
+  { key: "name", label: "Fork", cell: (f) => [link(`https://github.com/${f.name}`, f.name), f.upstream ? el("span", { class: "flag" }, "upstream") : null,
+    f.archived ? el("span", { class: "flag" }, "archived") : null, f.description && !f.upstream ? el("div", { class: "muted" }, f.description) : null] },
+  { key: "branch", label: "Branch" },
+  { key: "ahead", label: "Ahead", num: true, title: "Commits the fork has and upstream lacks", cell: (f) => compareLink(f, "ahead") },
+  { key: "behind", label: "Behind", num: true, title: "Commits upstream has and the fork lacks", cell: (f) => compareLink(f, "behind") },
+  { key: "stars", label: "Stars", num: true },
+  { key: "forks", label: "Forks", num: true },
+  { key: "issues", label: "Open issues", num: true },
+  { key: "size_kb", label: "Size", num: true, cell: (f) => (f.size_kb == null ? "" : fmtSize(f.size_kb * 1024)) },
+  { key: "pushed_at", label: "Last push", num: true, cell: (f) => el("span", { title: f.pushed_at ?? "" }, fmtAgo(f.pushed_at)) },
+];
+const forksView = { repo: null, forks: [], sort: { key: "stars", desc: true }, run: 0 };  // run: changes when work in progress is outdated
+
+const fmtAgo = (s) => (s ? `${fmtDuration(Math.max(0, (Date.now() - Date.parse(s)) / 1000))} ago` : "");
+
+function compareLink(f, key) {
+  if (f.upstream) return "";
+  if (!f.compared) return "–";
+  if (f[key] == null) return el("span", { title: "GitHub cannot compare this fork" }, "?");
+  if (!f[key]) return "0";
+  const base = encodeURIComponent(forksView.repo.default_branch), head = `${encodeURIComponent(f.name.split("/")[0])}:${encodeURIComponent(f.branch)}`;
+  const range = key === "ahead" ? `${base}...${head}` : `${head}...${base}`;
+  return link(`https://github.com/${forksView.repo.full_name}/compare/${range}`, f[key].toLocaleString());
 }
+
+function shownForks() {
+  const q = $("#forks-q").value.trim().toLowerCase(), changed = $("#forks-changed").checked;
+  const { key, desc } = forksView.sort, dir = desc ? -1 : 1;
+  const value = (f) => (typeof f[key] === "string" ? f[key].toLowerCase() : f[key] ?? "");
+  return forksView.forks
+    .filter((f) => (!q || f.name.toLowerCase().includes(q) || (f.description || "").toLowerCase().includes(q)) && (!changed || f.pushed_at > f.created_at))
+    .sort((a, b) => {
+      const va = value(a), vb = value(b);
+      if (va === vb) return a.name.localeCompare(b.name);
+      if (va === "") return 1;  // unknown last in either direction
+      if (vb === "") return -1;
+      return (va < vb ? -1 : 1) * dir;
+    });
+}
+
+function renderForks() {
+  const r = forksView.repo, shown = shownForks();
+  const upstream = { ...r, name: r.full_name, branch: r.default_branch, issues: r.open_issues, upstream: true };
+  $("#forks-table thead tr").replaceChildren(...FORK_COLUMNS.map((c) => el("th", {
+    class: [c.num && "num", forksView.sort.key === c.key && "sorted", forksView.sort.desc && "desc"].filter(Boolean).join(" "), title: c.title ?? "",
+    onclick: () => { forksView.sort = { key: c.key, desc: forksView.sort.key === c.key ? !forksView.sort.desc : !!c.num }; renderForks(); },
+  }, c.label)));
+  $("#forks-table tbody").replaceChildren(...[upstream, ...shown].map((f) => el("tr", { class: f.upstream ? "upstream" : "" },
+    FORK_COLUMNS.map((c) => el("td", { class: c.num ? "num" : "" }, c.cell ? c.cell(f) : f[c.key]?.toLocaleString() ?? "")))));
+  $("#forks-count").textContent = `${shown.length.toLocaleString()} of ${plural(forksView.forks.length, "loaded fork")}`;
+  $("#forks-compare").disabled = !shown.some((f) => !f.compared && f.branch);
+}
+
+function setForksStatus(text, isError = false) {
+  $("#forks-status").textContent = text;
+  $("#forks-status").classList.toggle("error", isError);
+}
+
+async function openForks(r) {
+  Object.assign(forksView, { repo: r, forks: [], sort: { key: "stars", desc: true } });
+  $("#forks-title").textContent = `Forks of ${r.full_name}`;
+  $("#forks-info").textContent = "";
+  $("#forks-q").value = "";
+  $("#forks-changed").checked = false;
+  renderForks();
+  if (!$("#forks-dialog").open) $("#forks-dialog").showModal();
+  await loadForks("GET");
+}
+
+// GET reads what the last sync stored, POST asks GitHub.
+async function loadForks(method) {
+  const run = ++forksView.run, r = forksView.repo;
+  $("#forks-refresh").disabled = true;
+  setForksStatus(method === "GET" ? "Loading…" : "Loading from GitHub…");
+  try {
+    const data = await api(method, `/api/repos/${r.id}/forks`);
+    if (run !== forksView.run) return;
+    if (!data.forks) {
+      if (method === "GET") return await loadForks("POST");  // never loaded
+      data.forks = [];
+    }
+    forksView.forks = data.forks;
+    const all = data.forks.length >= r.forks;
+    $("#forks-info").textContent = `${r.forks.toLocaleString()} forks on GitHub. ${all ? "All" : "The most starred and most recently pushed ones"} loaded ${fmtDate(data.fetched_at)}.`;
+    setForksStatus("");
+    renderForks();
+    await compareForks(shownForks().slice(0, AUTO_COMPARE));
+  } catch (e) {
+    if (run === forksView.run) setForksStatus(e.message, true);
+  } finally {
+    if (run === forksView.run) $("#forks-refresh").disabled = false;
+  }
+}
+
+async function compareForks(forks) {
+  const run = ++forksView.run, todo = forks.filter((f) => !f.compared && f.branch);
+  $("#forks-refresh").disabled = false;
+  for (let i = 0; i < todo.length; i += COMPARE_CHUNK) {
+    setForksStatus(`Comparing with upstream: ${i} of ${todo.length}…`);
+    try {
+      const found = await api("POST", `/api/repos/${forksView.repo.id}/forks/compare`, { names: todo.slice(i, i + COMPARE_CHUNK).map((f) => f.name) });
+      if (run !== forksView.run) return;  // closed, refreshed or restarted
+      for (const f of todo) if (found[f.name]) Object.assign(f, found[f.name]);
+    } catch (e) {
+      if (run === forksView.run) setForksStatus(`Cannot compare with upstream: ${e.message}`, true);
+      return;
+    }
+    renderForks();
+  }
+  setForksStatus("");
+}
+
+$("#forks-q").addEventListener("input", renderForks);
+$("#forks-q").addEventListener("keydown", (e) => { if (e.key === "Enter") e.preventDefault(); });  // would close the dialog
+$("#forks-changed").addEventListener("change", renderForks);
+$("#forks-refresh").addEventListener("click", () => loadForks("POST"));
+$("#forks-compare").addEventListener("click", () => compareForks(shownForks()));
+$("#forks-dialog").addEventListener("close", () => { forksView.run++; });
 
 // All clones, or those of one repo.
 async function checkClones(button, repoId = null) {
@@ -743,13 +922,31 @@ for (const id of ["#f-starred", "#f-cloned", "#f-lang", "#group", "#f-dupes", "#
 $("#check-btn").addEventListener("click", (e) => checkClones(e.target));
 $("#new-list-btn").addEventListener("click", () => openListDialog());
 
+// In steps, because the first time takes long. Closing the page is fine: the next sync continues.
+async function syncForks(synced) {
+  let loaded = 0, res;
+  do {
+    setStatus(`${synced}. Loading forks${res ? `: ${loaded.toLocaleString()} repos done, ${res.remaining.toLocaleString()} to go` : ""}…`);
+    try { res = await api("POST", "/api/forks/sync"); }
+    catch (e) {
+      setStatus(`${synced}. Loading forks stopped after ${plural(loaded, "repo")}, the next sync continues: ${e.message}`, true);
+      throw e;
+    }
+    loaded += res.loaded;
+  } while (res.remaining);
+  return loaded;
+}
+
 $("#sync-btn").addEventListener("click", async () => {
   const btn = $("#sync-btn");
   btn.disabled = true;
   try {
     const res = await guarded("Syncing with GitHub (this can take a minute)", () => api("POST", "/api/sync"));
     await loadAll();
-    setStatus(`Synced: ${res.stars.starred} stars, ${res.lists.lists} lists`);
+    const synced = `Synced: ${res.stars.starred} stars, ${res.lists.lists} lists`;
+    const forks = await syncForks(synced);
+    await loadAll();
+    setStatus(`${synced}, forks of ${plural(forks, "repo")}`);
   } finally { btn.disabled = false; }
 });
 

@@ -8,9 +8,9 @@ from pathlib import Path
 
 from sqlalchemy import create_engine, inspect, select, text
 
-from findgits.clonecheck import check_clones, refresh_parents
+from findgits.clonecheck import check_clones
 from findgits.github import Comparison, GitHubError
-from findgits.models import LocalClone, Repo, make_engine
+from findgits.models import LocalClone, make_engine
 from findgits.scanner import ScanResult
 from findgits.sync import record_scan, sync_stars
 from findgits.web import create_app
@@ -178,16 +178,7 @@ class CloneCheckTest(unittest.TestCase):
         self.assertEqual((offline["checked"], offline["error"]), (1, "no GitHub token"))
 
 
-class ForksAndSchemaTest(unittest.TestCase):
-    def test_parents(self):
-        gh = FakeGitHub(starred=[("2024-01-01T00:00:00Z", node("me/fork", isFork=True)), ("2024-01-01T00:00:00Z", node("a/b"))])
-        gh.parents = lambda names: {n: {"nameWithOwner": "up/stream", "stargazerCount": 5, "pushedAt": "2024-02-01T00:00:00Z"} for n in names}
-        session = memory_db()()
-        sync_stars(session, gh)
-        self.assertEqual(refresh_parents(session, gh), 1)
-        parents = {r.full_name: r.parent_full_name for r in session.scalars(select(Repo))}
-        self.assertEqual(parents, {"me/fork": "up/stream", "a/b": None})
-
+class SchemaTest(unittest.TestCase):
     def test_old_database_gets_new_columns(self):
         path = Path(tempfile.mkdtemp()) / "old.db"
         engine = make_engine(str(path))

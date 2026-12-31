@@ -90,6 +90,24 @@
   </form>
 </dialog>
 
+<dialog id="forks-dialog" aria-labelledby="forks-title">
+  <form method="dialog">
+    <h2 id="forks-title"></h2>
+    <div id="forks-info" class="muted"></div>
+    <div class="forks-tools">
+      <input id="forks-q" type="search" placeholder="Search forks…" aria-label="Search forks">
+      <label class="check" title="Forks with a push after they were created"><input id="forks-changed" type="checkbox"> pushed since forking</label>
+      <span id="forks-count" class="muted"></span>
+      <span class="spacer"></span>
+      <button id="forks-compare" type="button" title="Count commits ahead and behind. Takes a GitHub request per fork.">Compare all shown</button>
+      <button id="forks-refresh" type="button">Reload from GitHub</button>
+      <button class="primary">Close</button>
+    </div>
+    <div id="forks-status" class="muted" role="status" aria-live="polite"></div>
+  </form>
+  <div class="forks-wrap"><table id="forks-table"><thead><tr></tr></thead><tbody></tbody></table></div>
+</dialog>
+
 <dialog id="options-dialog">
   <form method="dialog">
     <h2>Visible columns</h2>

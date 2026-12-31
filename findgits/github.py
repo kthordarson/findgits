@@ -38,16 +38,12 @@ fragment RepoFields on Repository {
 
 BRANCH_FIELDS = "name target { oid ... on Commit { committedDate } }"
 
-FORKS_QUERY = """
-query($owner: String!, $name: String!) {
-  repository(owner: $owner, name: $name) {
-    nameWithOwner forkCount
-    defaultBranchRef { name }
-    parent { nameWithOwner url stargazerCount pushedAt defaultBranchRef { name } }
-    forks(first: 10, orderBy: {field: STARGAZERS, direction: DESC}) {
-      nodes { nameWithOwner url stargazerCount pushedAt isArchived }
-    }
-  }
+FORK_FIELDS = """
+fragment ForkFields on Repository {
+  nameWithOwner description stargazerCount forkCount
+  issues(states: OPEN) { totalCount }
+  diskUsage isArchived createdAt pushedAt
+  defaultBranchRef { name }
 }
 """
 
@@ -98,6 +94,7 @@ class GitHubTimeout(GitHubError):
 # Repo.gh_status values for repos GitHub gave no data for
 NOT_FOUND = "not_found"
 NO_ACCESS = "no_access"
+TIMED_OUT = "timed_out"  # only from _repo_batches with skip_timeouts
 LIST_MUTATIONS = {"createUserList", "updateUserList", "deleteUserList", "updateUserListsForItem"}
 LIST_TOKEN_HINT = 'to edit star lists, use a classic token with the "user" scope, then restart findgits'
 
@@ -296,10 +293,13 @@ class GitHub:
         """
         return self._repo_batches(full_names, lambda _: "...RepoFields", REPO_FIELDS, batch, "metadata")
 
-    def _repo_batches(self, full_names: list[str], fields_of: Callable[[str], str], fragments: str, batch: int, what: str) -> dict[str, dict | str]:
-        """Query fields_of(full_name) for every repo; see repos() for batching and errors."""
+    def _repo_batches(self, full_names: list[str], fields_of: Callable[[str], str], fragments: str, batch: int, what: str, skip_timeouts: bool = False) -> dict[str, dict | str]:
+        """Query fields_of(full_name) for every repo; see repos() for batching and errors.
+
+        With skip_timeouts, a repo that times out even on its own maps to TIMED_OUT instead of raising.
+        """
         out: dict[str, dict | str] = {}
-        i, size, min_size = 0, batch, 5
+        i, size, min_size = 0, batch, 1 if skip_timeouts else 5
         while i < len(full_names):
             chunk = full_names[i : i + size]
             fields = []
@@ -312,10 +312,16 @@ class GitHub:
                     retry_gateway=size <= min_size,
                     label=f"repository x{len(chunk)} from #{i + 1}",
                 )
+                if any("resource limits" in str(e.get("message")).lower() for e in errors):
+                    raise GitHubTimeout(_error_text(errors))  # same cause and cure: ask for less at once
             except GitHubTimeout as e:
                 logger.warning(f"GitHub timed out for batch starting at #{i + 1}: {e} size: {size} chunk: {chunk}")
                 if size <= min_size:
-                    raise
+                    if not skip_timeouts:
+                        raise
+                    out[chunk[0]] = TIMED_OUT
+                    i += 1
+                    continue
                 size = max(min_size, size // 2)
                 logger.warning(f"[repository batch] GitHub timed out, retrying with batches of {size}")
                 continue
@@ -374,28 +380,37 @@ class GitHub:
         return out
 
     def parents(self, full_names: list[str]) -> dict[str, dict | None]:
-        """The repo each fork was forked from; None if there is none or it cannot be read."""
-        nodes = self._repo_batches(full_names, lambda _: "id parent { nameWithOwner stargazerCount pushedAt }", "", 50, "fork parents")
-        return {name: node.get("parent") if isinstance(node, dict) else None for name, node in nodes.items()}
+        """The repo each fork was forked from: {name, stars, pushed_at, branch}; None if there is none or it cannot be read."""
+        fields = "id parent { nameWithOwner stargazerCount pushedAt defaultBranchRef { name } }"
+        out: dict[str, dict | None] = {}
+        for full_name, node in self._repo_batches(full_names, lambda _: fields, "", 50, "fork parents").items():
+            parent = node.get("parent") if isinstance(node, dict) else None
+            out[full_name] = parent and {
+                "name": parent["nameWithOwner"],
+                "stars": parent["stargazerCount"],
+                "pushed_at": parent["pushedAt"],
+                "branch": (parent.get("defaultBranchRef") or {}).get("name"),
+            }
+        return out
 
-    def forks(self, full_name: str) -> dict:
-        """The most starred forks of a repo and, if it is a fork itself, its parent and how far it is ahead/behind."""
-        owner, _, name = full_name.partition("/")
-        data, errors = self.graphql_partial(FORKS_QUERY, {"owner": owner, "name": name}, label="forks")
-        repo = data.get("repository")
-        if not repo:
-            raise GitHubError(_error_text(errors) or f"{full_name} not found")
-        parent, branch = repo.get("parent"), repo.get("defaultBranchRef")
-        counts = None
-        if parent and branch and parent.get("defaultBranchRef"):
-            counts = self.compare(parent["nameWithOwner"], parent["defaultBranchRef"]["name"], f"{repo['nameWithOwner'].split('/')[0]}:{branch['name']}")
-        return {
-            "count": repo["forkCount"],
-            "parent": parent,
-            "ahead": counts.ahead if counts else None,
-            "behind": counts.behind if counts else None,
-            "forks": [f for f in repo["forks"]["nodes"] if f],
-        }
+    def fork_lists(self, full_names: list[str], each: int, batch: int = 10) -> dict[str, list[dict] | str]:
+        """The `each` most starred and `each` most recently pushed forks per repo, most starred first.
+
+        Repos without data map to NOT_FOUND, NO_ACCESS or TIMED_OUT.
+        """
+        fields = "id " + " ".join(
+            f"{alias}: forks(first: {each}, orderBy: {{field: {order}, direction: DESC}}) {{ nodes {{ ...ForkFields }} }}"
+            for alias, order in (("starred", "STARGAZERS"), ("active", "PUSHED_AT"))
+        )
+        out: dict[str, list[dict] | str] = {}
+        for full_name, node in self._repo_batches(full_names, lambda _: fields, FORK_FIELDS, batch, "forks", skip_timeouts=True).items():
+            if isinstance(node, str):
+                out[full_name] = node
+                continue
+            nodes = [n for key in ("starred", "active") for n in (node.get(key) or {}).get("nodes") or [] if n]
+            forks = {n["nameWithOwner"]: fork_to_row(n) for n in nodes}
+            out[full_name] = sorted(forks.values(), key=lambda f: (f["stars"], f["pushed_at"] or ""), reverse=True)
+        return out
 
     def compare(self, full_name: str, base: str, head: str) -> Comparison | None:
         """Count the commits between base and head; None if GitHub does not know one of them.
@@ -470,6 +485,22 @@ def repo_to_row(node: dict[str, Any]) -> dict[str, Any]:
         "created_at": parse_time(node.get("createdAt")),
         "updated_at": parse_time(node.get("updatedAt")),
         "pushed_at": parse_time(node.get("pushedAt")),
+    }
+
+
+def fork_to_row(node: dict[str, Any]) -> dict[str, Any]:
+    """Map a GraphQL Repository node (ForkFields) to an entry of Repo.fork_list."""
+    return {
+        "name": node["nameWithOwner"],
+        "description": node.get("description"),
+        "branch": (node.get("defaultBranchRef") or {}).get("name"),
+        "stars": node.get("stargazerCount") or 0,
+        "forks": node.get("forkCount") or 0,
+        "issues": (node.get("issues") or {}).get("totalCount"),
+        "size_kb": node.get("diskUsage"),
+        "archived": bool(node.get("isArchived")),
+        "created_at": node.get("createdAt"),
+        "pushed_at": node.get("pushedAt"),
     }
 
 

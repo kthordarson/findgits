@@ -84,8 +84,8 @@ class RepoIndex:
 
 def sync_stars(session: Session, gh: GitHub) -> dict:
     """Mark every starred repo, refresh its metadata, and unmark repos that are no longer starred."""
+    starred = gh.starred()  # before reading the DB, see sync_lists
     index = RepoIndex(session)
-    starred = gh.starred()
     seen: set[int] = set()
     new = 0
     for starred_at, node in starred:
@@ -112,13 +112,17 @@ def sync_stars(session: Session, gh: GitHub) -> dict:
 
 def sync_lists(session: Session, gh: GitHub) -> dict:
     """Mirror GitHub star lists and their memberships. GitHub is the source of truth."""
+    # Fetching takes a minute, in which the web UI can change lists too. Read the DB only afterwards, or
+    # rows added meanwhile would be inserted twice.
+    fetched = gh.lists()
     index = RepoIndex(session)
-    local = session.scalars(select(StarList).options(selectinload(StarList.repos))).all()
+    query = select(StarList).options(selectinload(StarList.repos)).execution_options(populate_existing=True)
+    local = session.scalars(query).all()
     by_node = {lst.node_id: lst for lst in local if lst.node_id}
     by_name = {lst.name.lower(): lst for lst in local if not lst.node_id}  # migrated, never synced
     keep: set[int] = set()
     memberships = 0
-    for data in gh.lists():
+    for data in fetched:
         lst = by_node.get(data["id"])
         if lst is None and (lst := by_name.pop(data["name"].lower(), None)) is not None:
             logger.debug(f"list {data['name']!r}: linking migrated local list to GitHub id {data['id']}")

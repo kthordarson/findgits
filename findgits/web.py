@@ -16,7 +16,8 @@ from loguru import logger
 from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
 
-from .clonecheck import STATE_PRIORITY, check_clones, refresh_parents
+from .clonecheck import STATE_PRIORITY, check_clones
+from .forks import compare_forks, refresh_forks, refresh_parents, sync_forks
 from .github import GitHub, GitHubError
 from .models import LocalClone, Repo, StarList, list_membership
 from .reports import summary
@@ -73,6 +74,9 @@ def repo_json(r: Repo, list_ids: list[int], clones: list[LocalClone]) -> dict:
         "parent": r.parent_full_name,
         "parent_stars": r.parent_stars,
         "parent_pushed_at": iso(r.parent_pushed_at),
+        "parent_ahead": r.parent_ahead,
+        "parent_behind": r.parent_behind,
+        "forks_fetched_at": iso(r.forks_fetched_at),
         "fetched_at": iso(r.fetched_at),
         "first_seen": iso(r.first_seen),
         "full_name": r.full_name,
@@ -195,14 +199,46 @@ def create_app(Session: sessionmaker, github_factory: Callable[[], GitHub] = Git
             ]
             return jsonify(data)
 
+    def forks_json(repo: Repo) -> dict:
+        """forks is null if they were never loaded."""
+        return {"forks": repo.fork_list, "fetched_at": iso(repo.forks_fetched_at)}
+
+    def github_repo(s, repo_id: int) -> Repo:
+        repo = s.get(Repo, repo_id) or abort(404)
+        if repo.host != "github.com":
+            abort(_error(409, "forks are only available for GitHub repos"))
+        return repo
+
     @app.get("/api/repos/<int:repo_id>/forks")
     def api_forks(repo_id: int):
         with Session() as s:
-            repo = s.get(Repo, repo_id) or abort(404)
-        if repo.host != "github.com":
-            abort(_error(409, "forks are only available for GitHub repos"))
-        with gh() as client:
-            return jsonify(client.forks(repo.full_name))
+            return jsonify(forks_json(github_repo(s, repo_id)))
+
+    @app.post("/api/repos/<int:repo_id>/forks")
+    def api_refresh_forks(repo_id: int):
+        body()
+        with Session() as s:
+            repo = github_repo(s, repo_id)
+            with gh() as client:
+                refresh_forks(s, client, repo)
+            return jsonify(forks_json(repo))
+
+    @app.post("/api/repos/<int:repo_id>/forks/compare")
+    def api_compare_forks(repo_id: int):
+        names = body().get("names")
+        if not isinstance(names, list) or not 0 < len(names) <= 25:
+            abort(_error(400, "names must be a list of 1 to 25 forks"))
+        with Session() as s:
+            repo = github_repo(s, repo_id)
+            with gh() as client:
+                return jsonify(compare_forks(s, client, repo, map(str, names)))
+
+    @app.post("/api/forks/sync")
+    def api_sync_forks():
+        """Loads the forks of a limited number of repos, so no request takes too long: repeat while "remaining" > 0."""
+        body()
+        with gh() as client, Session() as s:
+            return jsonify(sync_forks(s, client))
 
     @app.post("/api/clones/check")
     def api_check_clones():

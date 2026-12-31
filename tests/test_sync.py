@@ -4,7 +4,7 @@ import unittest
 
 from sqlalchemy import select
 
-from findgits.models import LocalClone, Repo, StarList
+from findgits.models import LocalClone, Repo, StarList, make_sessionmaker
 from findgits.scanner import ScanResult
 from findgits.sync import find_dupes, record_scan, refresh_metadata, sync_lists, sync_stars
 
@@ -49,6 +49,38 @@ class SyncTest(unittest.TestCase):
         gh.lists_data = gh.lists_data[:1]  # list deleted on GitHub
         self.assertEqual(sync_lists(self.session, gh)["removed"], 1)
         self.assertEqual([lst.name for lst in self.repo("a/one").lists], ["Tools"])
+
+    def test_changes_made_elsewhere_while_fetching(self):
+        path = os.path.join(tempfile.mkdtemp(), "x.db")
+        Session = make_sessionmaker(path)
+        starred = [("2024-01-01T00:00:00Z", node("a/one")), ("2024-01-01T00:00:00Z", node("b/two"))]
+        gh = FakeGitHub(starred=starred, lists=[{"id": "L1", "name": "Tools", "items": [item("a/one")]}])
+        with Session() as session:
+            sync_stars(session, gh)
+            sync_lists(session, gh)
+
+        fetch_stars, fetch_lists = gh.starred, gh.lists
+
+        def starred_meanwhile():  # e.g. a scan in another process finds a repo that was just starred
+            with Session() as other:
+                other.add(Repo(key="github.com/c/three", host="github.com", full_name="c/three"))
+                other.commit()
+            gh.starred_data = [*starred, ("2024-01-02T00:00:00Z", node("c/three"))]
+            return fetch_stars()
+
+        def lists_meanwhile():  # e.g. the web UI adds a repo to a list
+            with Session() as other:
+                repo = other.scalars(select(Repo).where(Repo.full_name == "b/two")).one()
+                tools = other.scalars(select(StarList)).one()
+                tools.repos.append(repo)
+                other.commit()
+            gh.lists_data[0]["items"].append(item("b/two"))
+            return fetch_lists()
+
+        gh.starred, gh.lists = starred_meanwhile, lists_meanwhile
+        with Session() as session:
+            self.assertEqual(sync_stars(session, gh)["starred"], 3)
+            self.assertEqual(sync_lists(session, gh)["memberships"], 2)
 
     def test_lists_adopt_unsynced_local_list_by_name(self):
         self.session.add(StarList(name="tools"))

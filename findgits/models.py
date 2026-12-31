@@ -67,6 +67,12 @@ class Repo(Base):
     parent_full_name: Mapped[str | None]
     parent_stars: Mapped[int | None]
     parent_pushed_at: Mapped[datetime | None]
+    parent_ahead: Mapped[int | None]  # commits this fork has and its parent lacks, on the default branches
+    parent_behind: Mapped[int | None]
+
+    # a selection of its own forks, see forks.py: fork_to_row() entries, plus ahead/behind once compared
+    fork_list: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, deferred=True)
+    forks_fetched_at: Mapped[datetime | None]
 
     # branches on GitHub, only looked up for repos with a local clone
     branch_count: Mapped[int | None]

@@ -23,7 +23,8 @@ from pathlib import Path
 from loguru import logger
 
 from . import reports
-from .clonecheck import check_clones, refresh_parents
+from .clonecheck import check_clones
+from .forks import refresh_parents, sync_forks
 from .github import GitHub, GitHubError, get_token
 from .models import make_sessionmaker
 from .scanner import DEFAULT_EXCLUDES, scan
@@ -49,6 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("sync", help="fetch stars and lists from GitHub")
     s.add_argument("--no-lists", action="store_true", help="skip star lists")
     s.add_argument("--no-metadata", action="store_true", help="skip fetching metadata for non-starred repos")
+    s.add_argument("--no-forks", action="store_true", help="skip loading the forks of each repo (slow the first time)")
 
     s = sub.add_parser("scan", help="scan folders for git checkouts")
     s.add_argument("paths", nargs="+", type=Path)
@@ -153,6 +155,10 @@ def main(argv: list[str] | None = None) -> int:
                             with step("refresh metadata"):
                                 refresh_metadata(session, gh)
                                 refresh_parents(session, gh)
+                        if not args.no_forks:
+                            with step("load forks"):
+                                while sync_forks(session, gh)["remaining"]:
+                                    pass
                 case "scan":
                     with step("scan folders"):
                         results = scan(args.paths, DEFAULT_EXCLUDES | set(args.exclude), not args.no_stats, args.workers)
