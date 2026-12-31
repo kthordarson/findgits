@@ -56,6 +56,7 @@ select, input[type=search], input[type=number], input:not([type]), textarea {
 .range { display: flex; align-items: center; gap: 5px; color: var(--muted); }
 .range[hidden] { display: none; }
 .range input { width: 64px; }
+.toolbar #f-stars { width: 80px; }
 .toolbar[hidden] { display: none; }
 .bulk { background: var(--accent-bg); }
 .check { display: inline-flex; align-items: center; gap: 5px; }

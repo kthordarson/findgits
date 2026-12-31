@@ -127,12 +127,14 @@ function filtered() {
   const q = $("#q").value.trim().toLowerCase();
   const starred = $("#f-starred").value, cloned = $("#f-cloned").value, lang = $("#f-lang").value;
   const dupes = $("#f-dupes").checked, hideArchived = $("#f-archived").checked;
+  const minStars = Number($("#f-stars").value) || 0;
   const viewFn = viewFilter();
   const repos = state.repos.filter((r) =>
     viewFn(r)
     && (!starred || r.starred === (starred === "yes"))
     && (!cloned || (r.clones > 0) === (cloned === "yes"))
     && (!lang || r.language === lang)
+    && (!minStars || r.stars >= minStars)  // an unknown star count never matches
     && (!dupes || r.clones > 1)
     && (!hideArchived || !r.archived)
     && (!q || r.full_name.toLowerCase().includes(q) || (r.description || "").toLowerCase().includes(q)
@@ -472,7 +474,7 @@ $("#list-delete").addEventListener("click", async () => {
 // ---------------------------------------------------------------- wiring
 
 let searchTimer;
-for (const id of ["#q", "#f-min", "#f-max"]) {
+for (const id of ["#q", "#f-stars", "#f-min", "#f-max"]) {
   $(id).addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(render, 120); });
 }
 for (const id of ["#f-starred", "#f-cloned", "#f-lang", "#group", "#f-dupes", "#f-archived"]) $(id).addEventListener("change", render);

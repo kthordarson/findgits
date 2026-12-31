@@ -42,7 +42,7 @@ python -m findgits sync          # attaches GitHub ids to lists so they become e
 
 ## Web UI
 
-- Sort by any column, filter by text / starred / cloned / language / duplicates / archived,
+- Sort by any column, filter by text / starred / cloned / language / minimum stars / duplicates / archived,
   and group by list, language, owner, clone status or push year.
 - When grouping by owner, set a min and/or max number of repos per owner.
 - Sidebar views: all, starred, starred-but-unlisted, cloned, duplicate clones, and each list.
