@@ -191,8 +191,7 @@ def compare_branch(clone: LocalGit, b: Branch, tip: str) -> str | None:
 
 
 def add_github_count(clone: LocalGit, b: Branch, base: str, found: Comparison | None) -> None:
-    """found: the remote branch compared with base; None if GitHub does not know base (never pushed,
-    or gone after a force push)."""
+    """found: the remote branch compared with base; None if GitHub does not know base (never pushed, or gone after a force push)."""
     if found is None:
         if not b.ahead:  # so this very commit is not on GitHub
             b.ahead = None

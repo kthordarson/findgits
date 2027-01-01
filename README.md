@@ -43,14 +43,16 @@ python -m findgits sync          # attaches GitHub ids to lists so they become e
 
 ## Web UI
 
-- Sort by any column, filter by text / starred / cloned / language / topic / stars and forks (min and/or max) / duplicates / archived,
-  and group by list, language, topic (biggest first), owner, clone status, or the year of the last push, last update, creation or starring.
+- Sort by any column, filter by text / starred / cloned / language / topic / local path / stars and forks (min and/or max) / duplicates / archived,
+  and group by list, language, topic (biggest first), owner, clone status, local path, or the year of the last push, last update, creation or starring.
 - Choose which columns are shown under Options (remembered per browser): everything known about a repo,
   its local clone and its forks. Drag the edge of a column header to resize it, double-click it to reset.
 - "Check clones" shows how each clone relates to GitHub, see below.
 - When grouping by topic, choose one or more topics to get a group for each of them; repos with none of them
   end up in "(other repos)". A repo with several of the topics is shown in each group.
 - Tick the checkbox of a group to select all its repos, also when the group is collapsed.
+- The path filter takes a folder, for the clones in and below it, or any part of a path. Grouping by local path
+  makes a group for each folder that holds clones; a repo cloned in several folders is shown in each group.
 - When grouping by owner, set a min and/or max number of repos per owner.
 - Sidebar views: all, starred, starred-but-unlisted, cloned, duplicate clones, and each list.
 - Click a repo for details, its local clones and their branches, its remote branches, its parent and

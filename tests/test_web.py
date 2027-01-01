@@ -3,7 +3,7 @@ import unittest
 from sqlalchemy import select
 
 from findgits.github import GitHubError
-from findgits.models import StarList
+from findgits.models import LocalClone, StarList
 from findgits.sync import sync_lists, sync_stars
 from findgits.web import create_app
 
@@ -39,6 +39,19 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.client.get("/api/summary").get_json()["starred_unlisted"], 1)
         detail = self.client.get(f"/api/repos/{repos['a/one']['id']}").get_json()
         self.assertEqual(detail["clone_list"], [])
+
+    def test_listing_has_paths_of_present_clones(self):
+        rid = self.ids()[0]["a/one"]["id"]
+        with self.Session() as s:
+            s.add_all([
+                LocalClone(path="/src/two", repo_id=rid),
+                LocalClone(path="/src/one", repo_id=rid),
+                LocalClone(path="/gone/one", repo_id=rid, missing=True),
+            ])
+            s.commit()
+        repos, _ = self.ids()
+        self.assertEqual(repos["a/one"]["paths"], ["/src/one", "/src/two"])
+        self.assertEqual(repos["b/two"]["paths"], [])
 
     def test_set_lists_writes_through_to_github(self):
         repos, lists = self.ids()

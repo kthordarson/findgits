@@ -3,6 +3,7 @@
 
 const state = {
   repos: [], lists: [], listById: new Map(), topics: new Set(),
+  folders: new Map(),      // folders that hold clones: pathKey -> name to show
   view: "all",            // "all" | "starred" | "unlisted" | "dupes" | "cloned" | list id (number)
   sort: { key: "starred_at", desc: true },
   collapsed: new Set(),
@@ -79,6 +80,7 @@ async function loadAll() {
   renderSummary(summary);
   renderLanguages();
   renderTopics();
+  renderFolders();
   renderSidebar();
   render();
 }
@@ -114,6 +116,35 @@ function topicFilter() {
   const topic = $("#f-topic").value.trim().toLowerCase();
   if (!topic) return () => true;
   return state.topics.has(topic) ? (r) => r.topics.includes(topic) : (r) => r.topics.some((t) => t.includes(topic));
+}
+
+// Windows ignores case in paths, and scans may have stored the same folder as both C:\ and c:\.
+const pathKey = (path) => (/^[a-z]:|^\\\\/i.test(path) ? path.toLowerCase().replaceAll("\\", "/") : path);
+const parentFolder = (path) => path.replace(/[\\/][^\\/]*$/, "") || "/";
+
+function renderFolders() {
+  const counts = new Map();
+  state.folders = new Map();
+  for (const r of state.repos) for (const folder of r.paths.map(parentFolder)) {
+    const key = pathKey(folder);
+    if (!state.folders.has(key)) state.folders.set(key, folder);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  $("#folders").replaceChildren(...[...state.folders].sort((a, b) => a[1].localeCompare(b[1]))
+    .map(([key, folder]) => el("option", { value: folder }, `${folder} (${counts.get(key)})`)));
+}
+
+// A known folder matches the clones in and below it, anything else matches part of a path.
+function pathFilter() {
+  const text = $("#f-path").value.trim();
+  if (!text) return () => true;
+  const key = pathKey(text);
+  if (state.folders.has(key)) {
+    const prefix = key.endsWith("/") ? key : key + "/";
+    return (r) => r.paths.some((p) => pathKey(p).startsWith(prefix));
+  }
+  const fold = (s) => s.toLowerCase().replaceAll("\\", "/"), part = fold(text);
+  return (r) => r.paths.some((p) => fold(p).includes(part));
 }
 
 // ---------------------------------------------------------------- sidebar
@@ -157,13 +188,14 @@ function filtered() {
   const starred = $("#f-starred").value, cloned = $("#f-cloned").value, lang = $("#f-lang").value;
   const dupes = $("#f-dupes").checked, hideArchived = $("#f-archived").checked;
   const starsFn = rangeFilter("stars", "#f-stars", "#f-stars-max"), forksFn = rangeFilter("forks", "#f-forks", "#f-forks-max");
-  const viewFn = viewFilter(), topicFn = topicFilter();
+  const viewFn = viewFilter(), topicFn = topicFilter(), pathFn = pathFilter();
   const repos = state.repos.filter((r) =>
     viewFn(r)
     && (!starred || r.starred === (starred === "yes"))
     && (!cloned || (r.clones > 0) === (cloned === "yes"))
     && (!lang || r.language === lang)
     && topicFn(r)
+    && pathFn(r)
     && starsFn(r)
     && forksFn(r)
     && (!dupes || r.clones > 1)
@@ -213,6 +245,8 @@ function groupKeys(r, by) {
     }
     case "owner": return [owner(r)];
     case "cloned": return [r.clones > 1 ? "Duplicate clones" : r.clones === 1 ? "Cloned" : "Not cloned"];
+    case "path": return r.paths.length  // the folder the clone is in; a Set, as it can hold several clones of a repo
+      ? [...new Set(r.paths.map((p) => state.folders.get(pathKey(parentFolder(p)))))] : ["(not cloned)"];
     case "year": return [yearOf(r.pushed_at)];
     case "updated": return [yearOf(r.updated_at)];
     case "created": return [yearOf(r.created_at)];
@@ -301,6 +335,8 @@ const COLUMN_GROUPS = [
   ["Local clone", [
     { key: "clones", label: "Local clones", head: "Local", type: "num", width: 96, on: true,
       cell: (r) => (r.clones ? [r.clones > 1 ? el("span", { class: "flag dupe" }, `${r.clones}×`) : "", " ", fmtSize(r.clone_size)] : "") },
+    { key: "paths", label: "Local path", width: 260, sort: (r) => r.paths.join(),
+      cell: (r) => el("span", { title: r.paths.join("\n") }, r.paths.join(", ")) },
     { key: "sync_state", label: "Sync status", head: "Sync", width: 110, on: true, cell: syncBadge,
       sort: (r) => (r.sync_state ? String(SYNC_ORDER.indexOf(r.sync_state)) : null) },
     { key: "age_diff", label: "Age vs remote", type: "num", width: 120, on: true, cell: (r) => fmtAgeDiff(r.age_diff) },
@@ -572,7 +608,7 @@ function showGroupPicked(box) {
   box.indeterminate = n > 0 && n < repos.length;
 }
 
-// Updates the checkboxes in place. One repo can have several rows when grouped by list or topic.
+// Updates the checkboxes in place. One repo can have several rows when grouped by list, topic or path.
 function showPicked() {
   for (const tr of document.querySelectorAll("tr.repo")) tr.querySelector(".c-sel input").checked = state.picked.has(Number(tr.dataset.id));
   for (const box of document.querySelectorAll("tr.group .c-sel input")) showGroupPicked(box);
@@ -999,7 +1035,7 @@ $("#list-delete").addEventListener("click", async () => {
 // ---------------------------------------------------------------- wiring
 
 let searchTimer;
-for (const id of ["#q", "#f-topic", "#f-stars", "#f-stars-max", "#f-forks", "#f-forks-max", "#f-min", "#f-max"]) {
+for (const id of ["#q", "#f-topic", "#f-path", "#f-stars", "#f-stars-max", "#f-forks", "#f-forks-max", "#f-min", "#f-max"]) {
   $(id).addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(render, 120); });
 }
 for (const id of ["#f-starred", "#f-cloned", "#f-lang", "#group", "#f-dupes", "#f-archived"]) $(id).addEventListener("change", render);

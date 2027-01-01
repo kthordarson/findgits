@@ -40,6 +40,10 @@
         <input id="f-topic" type="search" list="topics" placeholder="any" autocomplete="off">
       </label>
       <datalist id="topics"></datalist>
+      <label title="Only repos with a clone in this folder or below it, or with this text in the path of a clone">Path
+        <input id="f-path" type="search" list="folders" placeholder="any" autocomplete="off">
+      </label>
+      <datalist id="folders"></datalist>
       <span class="range" role="group" aria-label="Stars" title="Only repos with this many stars on GitHub">
         Stars
         <input id="f-stars" type="number" min="0" step="1" placeholder="min" aria-label="Minimum stars"> –
@@ -54,7 +58,7 @@
         <select id="group">
           <option value="">none</option><option value="list">list</option><option value="language">language</option>
           <option value="topic">topic</option>
-          <option value="owner">owner</option><option value="cloned">clone status</option><option value="year">last push year</option>
+          <option value="owner">owner</option><option value="cloned">clone status</option><option value="path">local path</option><option value="year">last push year</option>
           <option value="updated">last updated year</option><option value="created">created year</option><option value="starred">starred year</option>
         </select>
       </label>

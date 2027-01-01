@@ -101,6 +101,7 @@ def repo_json(r: Repo, list_ids: list[int], clones: list[LocalClone]) -> dict:
         "gh_status": r.gh_status,
         "list_ids": list_ids,
         "clones": len(clones),
+        "paths": sorted((c.path for c in clones), key=str.lower),
         "clone_size": sum(c.size_bytes or 0 for c in clones) or None,
     }
 
