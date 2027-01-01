@@ -47,6 +47,9 @@ def find_worktrees(root: Path, excludes: Iterable[str] = DEFAULT_EXCLUDES) -> It
     logger.debug(f"walking {root} (excluding {', '.join(sorted(excludes))})")
     while stack:
         directory = stack.pop()
+        if Path(directory).is_junction():
+            logger.warning(f"cannot read {directory}: it is a junction")
+            continue
         visited += 1
         try:
             with os.scandir(directory) as it:
