@@ -3,6 +3,7 @@ import unittest
 from unittest import mock
 
 import httpx
+from loguru import logger
 
 from findgits.github import GitHub, GitHubError, GitHubTimeout
 
@@ -163,6 +164,20 @@ class CompareAndBranchesTest(unittest.TestCase):
 
     def test_compare_unknown_commit(self):
         self.assertIsNone(client(lambda _: httpx.Response(404, json={"message": "Not Found"})).compare("o/r", "abc", "main"))
+
+    def test_compare_logs_unrelated_histories_as_debug(self):
+        for response, level in (
+            (httpx.Response(404, json={"message": "No common ancestor between main and x:main."}), "DEBUG"),
+            (httpx.Response(404, json={"message": "Not Found"}), "WARNING"),
+            (httpx.Response(404, text="<html>"), "WARNING"),
+        ):
+            logged = []
+            sink = logger.add(lambda m: logged.append(m.record), level="DEBUG")
+            try:
+                self.assertIsNone(client(lambda _, r=response: r).compare("o/r", "main", "x:main"))
+            finally:
+                logger.remove(sink)
+            self.assertEqual([r["level"].name for r in logged if "cannot compare" in r["message"]], [level])
 
     def test_branches_include_wanted_ones_beyond_the_first_page(self):
         def ref(name, date):

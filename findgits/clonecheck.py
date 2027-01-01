@@ -72,7 +72,7 @@ class LocalGit:
         return [*self.branches, self.head] if self.detached and self.head else self.branches
 
 
-def _git(path: str, *args: str) -> str | None:
+def _git(path: str, *args: str, expect_failure: bool = False) -> str | None:
     """Run a git plumbing command; None if it fails. It can neither use the network nor prompt."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env |= {
@@ -88,7 +88,8 @@ def _git(path: str, *args: str) -> str | None:
         logger.warning(f"git {args} failed in {path}: {e} {type(e)}")
         return None
     if r.returncode:
-        logger.warning(f"git {args} in {path} returncode {r.returncode}\nstderr: {r.stderr.strip()}")
+        level = "DEBUG" if expect_failure else "WARNING"
+        logger.log(level, f"git {args} in {path} returncode {r.returncode}\nstderr: {r.stderr.strip()}")
         return None
     return r.stdout.rstrip("\n")  # tabs matter: a trailing field can be empty
 
@@ -174,7 +175,8 @@ def compare_branch(clone: LocalGit, b: Branch, tip: str) -> str | None:
     elif clone.shallow or clone.incomplete:
         b.state = UNKNOWN
         return b.sha
-    elif _git(clone.path, "cat-file", "-e", f"{tip}^{{commit}}") is not None:
+    # elif _git(clone.path, "cat-file", "-e", f"{tip}^{{commit}}") is not None:
+    elif _git(clone.path, "cat-file", "-e", f"{tip}^{{commit}}", expect_failure=True) is not None:
         if counts := _count(clone.path, b.sha, tip):
             b.ahead, b.behind = counts
     else:

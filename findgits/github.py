@@ -176,7 +176,7 @@ class GitHub:
             if r.status_code == 401:
                 raise GitHubError("GitHub rejected the token (401)")
             if r.status_code == 404:
-                raise GitHubNotFound(f"GitHub 404: {url}")
+                raise GitHubNotFound(f"GitHub 404: {self._error_message(r)}: {url}")
             if r.status_code >= 400:
                 logger.warning(f"{what} error body: {r.text[:1000]} for url {url}")
                 detail = r.reason_phrase if "html" in r.headers.get("content-type", "") else r.text[:300]
@@ -184,6 +184,14 @@ class GitHub:
             logger.debug(f"{what} {r.status_code} in {elapsed:.2f}s, {len(r.content) / 1024:.1f} KB {self._quota(r)}" + (f" (attempt {attempt + 1}/{self.max_retries + 1})" if attempt else ""))
             return r
         raise GitHubError("retries exhausted")  # pragma: no cover
+
+    @staticmethod
+    def _error_message(r: httpx.Response) -> str:
+        """What GitHub says went wrong, or the HTTP reason if the body is not the usual JSON."""
+        try:
+            return str(r.json()["message"])
+        except (ValueError, KeyError, TypeError):
+            return r.reason_phrase
 
     @staticmethod
     def _quota(r: httpx.Response) -> str:
@@ -435,7 +443,7 @@ class GitHub:
         return out
 
     def compare(self, full_name: str, base: str, head: str) -> Comparison | None:
-        """Count the commits between base and head; None if GitHub does not know one of them.
+        """Count the commits between base and head; None if GitHub does not know one of them or their histories are unrelated.
 
         base and head are branches or commit ids; head can be "owner:branch" in a fork.
         """
@@ -444,7 +452,9 @@ class GitHub:
             # the first page includes the whole diff, so ask for the second
             r = self._request("GET", f"/repos/{full_name}/compare/{refs}", label="compare", params={"per_page": 1, "page": 2}, follow_redirects=True)
         except GitHubNotFound as e:
-            logger.warning(f"GitHub not found for comparison {full_name} {refs}: {e}")
+            # also a 404: both exist, but one side's history was rewritten or started afresh
+            level = "DEBUG" if "no common ancestor" in str(e).lower() else "WARNING"
+            logger.log(level, f"cannot compare {full_name} {refs}: {e}")
             return None
         data = r.json()
         return Comparison(data["ahead_by"], data["behind_by"], parse_time(data["base_commit"]["commit"]["committer"]["date"]))
