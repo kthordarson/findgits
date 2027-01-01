@@ -1,3 +1,4 @@
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,7 +9,8 @@ from findgits.scanner import find_worktrees, scan
 
 def make_repo(path: Path, url: str | None = "https://github.com/Owner/Name.git", branch: str = "main") -> Path:
     git = path / ".git"
-    git.mkdir(parents=True)
+    for d in ("objects", "refs"):  # without these git does not see a repository
+        (git / d).mkdir(parents=True)
     remote = f'[remote "origin"]\n\turl = {url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n' if url else ""
     (git / "config").write_text(f"[core]\n\tbare = false\n{remote}")
     (git / "HEAD").write_text(f"ref: refs/heads/{branch}\n")
@@ -58,6 +60,7 @@ class ParseRemoteTest(unittest.TestCase):
 class GitInfoTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
 
     def test_reads_origin_and_branch(self):
         make_repo(self.tmp / "a", "git@github.com:x/y.git", "dev")
@@ -95,7 +98,7 @@ class GitInfoTest(unittest.TestCase):
         (repo / "src" / "f.txt").write_text("hello")
         s = tree_stats(repo)
         self.assertEqual(s.file_count, 3)  # config, HEAD, f.txt
-        self.assertEqual(s.dir_count, 2)  # .git, src
+        self.assertEqual(s.dir_count, 4)  # .git, objects, refs, src
         self.assertEqual(s.size_bytes, sum(p.stat().st_size for p in repo.rglob("*") if p.is_file()))
         self.assertAlmostEqual(s.last_modified, (repo / "src" / "f.txt").stat().st_mtime)
 
@@ -103,6 +106,7 @@ class GitInfoTest(unittest.TestCase):
 class ScannerTest(unittest.TestCase):
     def test_finds_nested_and_skips_excluded(self):
         tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
         make_repo(tmp / "one")
         make_repo(tmp / "one" / "vendor" / "nested", "https://github.com/n/n")
         make_repo(tmp / "proj" / "node_modules" / "dep")
@@ -112,6 +116,22 @@ class ScannerTest(unittest.TestCase):
         results = scan([tmp], with_stats=False)
         self.assertEqual(len(results), 2)
         self.assertTrue(all(r.stats is None for r in results))
+
+    def test_scan_skips_invalid_checkouts(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        make_repo(tmp / "good")
+        for name in ("objects", "refs"):
+            (make_repo(tmp / f"no-{name}") / ".git" / name).rmdir()
+        for name in ("HEAD", "config"):
+            (make_repo(tmp / f"no-{name}") / ".git" / name).unlink()
+        (make_repo(tmp / "bad-head") / ".git" / "HEAD").write_text("garbage\n")
+        store = make_repo(tmp / "store")
+        (store / ".git" / "objects").rmdir()
+        for name, target in (("wt-invalid", store / ".git"), ("wt-gone", tmp / "gone")):
+            (tmp / name).mkdir()
+            (tmp / name / ".git").write_text(f"gitdir: {target}\n")
+        self.assertEqual([r.path for r in scan([tmp], with_stats=False)], [str(tmp / "good")])
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from loguru import logger
 
 _SCP_RE = re.compile(r"^(?:[^@/\s]+@)?([^:/\s]+):(.+)$")  # git@github.com:owner/name.git
+_HEAD_RE = re.compile(r"ref:\s*refs/|[0-9a-f]{40}")
 _SECTION_RE = re.compile(r'^\[\s*([^\]\s"]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\]')
 
 
@@ -97,6 +98,18 @@ def find_git_dir(worktree: Path) -> Path | None:
     return None
 
 
+def is_git_dir(git_dir: Path, common_dir: Path) -> bool:
+    """Whether git itself would accept this as a repository: a valid HEAD, objects/ and refs/.
+
+    The objects may be gone (see clonecheck.py), but not the folder. Also needs a config, to find the remote.
+    """
+    try:
+        head = (git_dir / "HEAD").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return bool(_HEAD_RE.match(head)) and (common_dir / "objects").is_dir() and (common_dir / "refs").is_dir() and (common_dir / "config").is_file()
+
+
 @dataclass
 class GitInfo:
     remote_url: str | None
@@ -107,7 +120,7 @@ class GitInfo:
 
 
 def read_git_info(worktree: Path) -> GitInfo | None:
-    """Remote URL (origin, else the first remote) and current branch, or None if not a git checkout."""
+    """Remote URL (origin, else the first remote) and current branch, or None if not a valid git checkout."""
     gitdir = find_git_dir(worktree)
     if gitdir is None:
         return None
@@ -115,7 +128,7 @@ def read_git_info(worktree: Path) -> GitInfo | None:
     commondir_file = gitdir / "commondir"  # linked worktrees keep config in the main repo's git dir
     if commondir_file.is_file():
         common = (gitdir / commondir_file.read_text(encoding="utf-8").strip()).resolve()
-    if not (common / "config").is_file():
+    if not is_git_dir(gitdir, common):
         return None
     config = read_git_config(common / "config")
     remotes = {sub: vals["url"] for (sec, sub), vals in config.items() if sec == "remote" and sub and "url" in vals}
