@@ -137,9 +137,9 @@ def step(name: str) -> Iterator[None]:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     setup_logging(args.verbose, args.log_file)
-    logger.debug(f"findgits {args.command} | python {platform.python_version()} on {platform.platform()} | db: {describe_db(args.db)}")
-    logger.debug(f"arguments: {vars(args)}")
-    logger.debug(f"GitHub token: {'set' if get_token() else 'not set'}")
+    # logger.debug(f"findgits {args.command} | python {platform.python_version()} on {platform.platform()} | db: {describe_db(args.db)}")
+    # logger.debug(f"arguments: {vars(args)}")
+    # logger.debug(f"GitHub token: {'set' if get_token() else 'not set'}")
 
     started = time.monotonic()
     Session = make_sessionmaker(args.db)

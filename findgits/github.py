@@ -160,7 +160,6 @@ class GitHub:
                 time.sleep(2**attempt)
                 continue
             elapsed = time.monotonic() - started
-            logger.debug(f"{what} {r.status_code} {what} in {elapsed:.2f}s, {len(r.content) / 1024:.1f} KB {self._quota(r)}" + (f" (attempt {attempt + 1}/{self.max_retries + 1})" if attempt else ""))
             if r.status_code in (502, 503, 504):
                 logger.warning(f"GitHub {r.status_code} on {what} after {elapsed:.1f}s, retrying in {2**attempt}s" + (f" (attempt {attempt + 1}/{self.max_retries + 1})" if attempt else ""))
                 if retry_gateway and attempt < self.max_retries:
@@ -182,6 +181,7 @@ class GitHub:
                 logger.warning(f"{what} error body: {r.text[:1000]} for url {url}")
                 detail = r.reason_phrase if "html" in r.headers.get("content-type", "") else r.text[:300]
                 raise GitHubError(f"GitHub {r.status_code}: {detail}")
+            logger.debug(f"{what} {r.status_code} in {elapsed:.2f}s, {len(r.content) / 1024:.1f} KB {self._quota(r)}" + (f" (attempt {attempt + 1}/{self.max_retries + 1})" if attempt else ""))
             return r
         raise GitHubError("retries exhausted")  # pragma: no cover
 
@@ -209,19 +209,24 @@ class GitHub:
 
         Raises GitHubTimeout if GitHub was overloaded by the query, after a few retries if retry_gateway is set.
         """
-        if variables:
-            logger.debug(f"graphql [{label}] variables: {variables}")
+        # if variables:
+        #     logger.debug(f"graphql [{label}] vars: {variables['cursor']} {variables['first']}")
         # never repeat a mutation: it may have worked in spite of the error
         attempts = self.max_retries if retry_gateway and not query.lstrip().startswith("mutation") else 1
         for attempt in range(attempts):
-            body = self._request("POST", "/graphql", retry_gateway=retry_gateway, label=label, json={"query": query, "variables": variables or {}}).json()
-            errors = body.get("errors") or []
-            if errors:
-                logger.warning(f"graphql [{label}] returned {len(errors)} error(s): {json.dumps(errors)[:1500]}")
-            if not any(m in str(e.get("message")).lower() for e in errors for m in OVERLOAD_MESSAGES):
-                return body.get("data") or {}, errors
-            if attempt + 1 < attempts:
-                time.sleep(2**attempt)
+            try:
+                rawbody = self._request("POST", "/graphql", retry_gateway=retry_gateway, label=label, json={"query": query, "variables": variables or {}})
+                body = rawbody.json()
+                errors = body.get("errors") or []
+                if errors:
+                    logger.warning(f"graphql [{label}] returned {len(errors)} error(s): {json.dumps(errors)[:1500]}")
+                if not any(m in str(e.get("message")).lower() for e in errors for m in OVERLOAD_MESSAGES):
+                    return body.get("data") or {}, errors
+                if attempt + 1 < attempts:
+                    time.sleep(2**attempt)
+            except Exception as e:
+                logger.error(f"graphql [{label}] attempt {attempt + 1} failed: {e}")
+                return None, [{"message": str(e)}]
         raise GitHubTimeout(_error_text(errors))
 
     def graphql(self, query: str, variables: dict | None = None, retry_gateway: bool = True, label: str = "") -> dict:
@@ -254,14 +259,14 @@ class GitHub:
             page += 1
             try:
                 data = self.graphql(query, {**(variables or {}), "cursor": cursor, "first": size}, retry_gateway=size <= min_page_size, label=f"{label} p{page}",)
-            except GitHubTimeout as e:
+            except (GitHubTimeout, GitHubError) as e:
+                logger.warning(f"[{label}] GitHub error, retrying page with {size} per page")
                 if size <= min_page_size:
                     logger.error(f"[{label}] page {page} still times out at the minimum page size {size}: {e}")
                     raise
                 page -= 1
                 # size = max(min_page_size, size // 2)
                 size = max(min_page_size, size - min_page_size)
-                logger.warning(f"[{label}] GitHub timed out, retrying page with {size} per page")
                 continue
             conn = data
             for key in path:

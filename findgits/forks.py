@@ -48,7 +48,7 @@ def sync_forks(session: Session, gh: GitHub, seconds: float = 30) -> dict:
             logger.warning(f'syncforks: time limit reached after {time.monotonic() - started:.2f} seconds')
             break
         found = gh.fork_lists({r.full_name: r.forks for r in batch}, SYNC_EACH)
-        logger.debug(f'syncforks: found forks for batch: {found} ... batch size: {len(batch)}')
+        logger.debug(f'syncforks: found forks for batch: {found.keys()} ... batch size: {len(batch)}')
         for repo in batch:
             forks = found.get(repo.full_name)
             # a failure counts as fetched too, or the same repo would be asked for forever
