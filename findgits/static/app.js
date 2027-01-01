@@ -702,8 +702,7 @@ async function openDetail(id) {
   const panel = $("#detail");
   const row = (label, value) => (value == null || value === "" ? null : [el("dt", {}, label), el("dd", {}, value)]);
 
-  const checks = state.lists.map((l) => el("label", { class: "check" },
-    el("input", { type: "checkbox", value: l.id, checked: r.list_ids.includes(l.id) }), l.name));
+  const checks = state.lists.map((l) => el("label", { class: "check" }, el("input", { type: "checkbox", value: l.id, checked: r.list_ids.includes(l.id) }), l.name));
   const saveBtn = el("button", { class: "primary", onclick: () => saveLists(r.id, checks) }, "Save lists");
 
   panel.replaceChildren(...[
@@ -715,7 +714,7 @@ async function openDetail(id) {
     r.topics.length ? el("div", {}, r.topics.map((t) => el("span", { class: "chip" }, t))) : null,
     el("h3", {}, "GitHub"),
     el("dl", {},
-      row("Language", r.language), row("Stars", r.stars?.toLocaleString()), 
+      row("Language", r.language), row("Stars", r.stars?.toLocaleString()),
       row("Open issues", r.open_issues?.toLocaleString()), row("Size", r.size_kb != null ? fmtSize(r.size_kb * 1024) : null),
       row("License", r.license), row("Default branch", r.default_branch), row("Homepage", link(r.homepage)),
       row("Created", fmtDate(r.created_at)), row("Last push", fmtDate(r.pushed_at)), row("Starred", fmtDate(r.starred_at)),

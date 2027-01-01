@@ -116,7 +116,7 @@ table#repos { table-layout: fixed; }
 .branches td:first-child { word-break: break-all; }
 .branches .current { font-weight: 600; }
 .detail .close { float: right; border: 0; background: none; font-size: 18px; line-height: 1; }
-.list-checks { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; margin-bottom: 6px; }
+.list-checks { display: flex; flex-direction: column; gap: 2px; max-height: 560px; overflow-y: auto; margin-bottom: 6px; }
 .clone { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; margin-bottom: 6px; }
 .clone.missing { opacity: .6; border-style: dashed; }
 .clone .path { font-family: ui-monospace, Consolas, monospace; font-size: 12px; word-break: break-all; }
