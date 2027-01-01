@@ -6,6 +6,7 @@ const state = {
   view: "all",            // "all" | "starred" | "unlisted" | "dupes" | "cloned" | list id (number)
   sort: { key: "starred_at", desc: true },
   collapsed: new Set(),
+  groupTopics: new Set(),  // topics chosen for "group by topic", empty = every topic
   selected: null,
   picked: new Set(),      // repo ids ticked for bulk actions
   lastPicked: null,       // row (tr) last ticked: anchor for shift-click ranges
@@ -144,12 +145,18 @@ const viewFilter = () => (typeof state.view === "number"
   ? (r) => r.list_ids.includes(state.view)
   : VIEWS.find(([k]) => k === state.view)[2]);
 
+// An empty box is no limit, but a maximum of 0 is one. An unknown count never matches a limit.
+function rangeFilter(key, minId, maxId) {
+  const min = Number($(minId).value) || 0, max = $(maxId).value === "" ? Infinity : Number($(maxId).value);
+  if (!min && max === Infinity) return () => true;
+  return (r) => r[key] != null && r[key] >= min && r[key] <= max;
+}
+
 function filtered() {
   const q = $("#q").value.trim().toLowerCase();
   const starred = $("#f-starred").value, cloned = $("#f-cloned").value, lang = $("#f-lang").value;
   const dupes = $("#f-dupes").checked, hideArchived = $("#f-archived").checked;
-  const minStars = Number($("#f-stars").value) || 0;
-  const minForks = Number($("#f-forks").value) || 0;
+  const starsFn = rangeFilter("stars", "#f-stars", "#f-stars-max"), forksFn = rangeFilter("forks", "#f-forks", "#f-forks-max");
   const viewFn = viewFilter(), topicFn = topicFilter();
   const repos = state.repos.filter((r) =>
     viewFn(r)
@@ -157,8 +164,8 @@ function filtered() {
     && (!cloned || (r.clones > 0) === (cloned === "yes"))
     && (!lang || r.language === lang)
     && topicFn(r)
-    && (!minStars || r.stars >= minStars)  // an unknown star count never matches
-    && (!minForks || r.forks >= minForks)
+    && starsFn(r)
+    && forksFn(r)
     && (!dupes || r.clones > 1)
     && (!hideArchived || !r.archived)
     && (!q || r.full_name.toLowerCase().includes(q) || (r.description || "").toLowerCase().includes(q)
@@ -199,7 +206,11 @@ function groupKeys(r, by) {
   switch (by) {
     case "list": return r.list_ids.length ? r.list_ids.map((id) => state.listById.get(id)?.name ?? "?") : ["(no list)"];
     case "language": return [r.language || "(none)"];
-    case "topic": return r.topics.length ? r.topics : ["(no topic)"];
+    case "topic": {
+      if (!state.groupTopics.size) return r.topics.length ? r.topics : ["(no topic)"];
+      const chosen = r.topics.filter((t) => state.groupTopics.has(t));
+      return chosen.length ? chosen : ["(other repos)"];
+    }
     case "owner": return [owner(r)];
     case "cloned": return [r.clones > 1 ? "Duplicate clones" : r.clones === 1 ? "Cloned" : "Not cloned"];
     case "year": return [yearOf(r.pushed_at)];
@@ -208,6 +219,25 @@ function groupKeys(r, by) {
     case "starred": return [r.starred ? yearOf(r.starred_at) : "(not starred)"];
     default: return [""];
   }
+}
+
+// Accepts several topics separated by commas or spaces. Unknown ones stay in the box to be corrected.
+function addGroupTopics() {
+  const input = $("#group-topic"), unknown = [];
+  for (const t of input.value.toLowerCase().split(/[\s,]+/).filter(Boolean)) {
+    state.topics.has(t) ? state.groupTopics.add(t) : unknown.push(t);
+  }
+  input.value = unknown.join(", ");
+  if (unknown.length) setStatus(`No repo has the topic ${unknown.join(", ")}`);
+  renderGroupTopics();
+  render();
+}
+
+function renderGroupTopics() {
+  $("#group-topics-chosen").replaceChildren(...[...state.groupTopics].map((t) => el("button", {
+    type: "button", class: "chip", title: `Remove ${t}`, "aria-label": `Remove topic ${t}`,
+    onclick: () => { state.groupTopics.delete(t); renderGroupTopics(); render(); $("#group-topic").focus(); },
+  }, t, " ×")));
 }
 
 // ---------------------------------------------------------------- clone status
@@ -484,6 +514,7 @@ function render() {
   const repos = sortRepos(filtered());
   const by = $("#group").value, columns = visibleColumns();
   $("#owner-count").hidden = by !== "owner";
+  $("#group-topics").hidden = by !== "topic";
   const rows = [];  // functions that build a row, see showRows
   if (!by) {
     for (const r of repos) rows.push(() => repoRow(r, columns));
@@ -496,7 +527,8 @@ function render() {
     for (const name of names) {
       const items = groups.get(name), key = by + ":" + name, closed = state.collapsed.has(key);
       rows.push(() => el("tr", { class: "group", onclick: () => { closed ? state.collapsed.delete(key) : state.collapsed.add(key); render(); } },
-        el("td", { colSpan: columns.length + 1 }, closed ? "▸ " : "▾ ", name, " ", el("span", { class: "n" }, `(${items.length})`))));
+        groupCheckCell(name, items),
+        el("td", { colSpan: columns.length }, closed ? "▸ " : "▾ ", name, " ", el("span", { class: "n" }, `(${items.length})`))));
       if (!closed) for (const r of items) rows.push(() => repoRow(r, columns));
     }
   }
@@ -518,6 +550,34 @@ function clearPicked() {
   state.lastPicked = null;
 }
 
+const groupBoxes = new WeakMap();  // checkbox of a group row -> the repos it selects
+
+function groupCheckCell(name, items) {
+  const repos = items.filter(canPick);
+  const box = el("input", { type: "checkbox", disabled: !repos.length, "aria-label": `Select all repos in ${name}`,
+    title: repos.length ? "Select all in this group" : "Nothing here is on GitHub",
+    onchange: () => {
+      for (const r of repos) box.checked ? state.picked.add(r.id) : state.picked.delete(r.id);
+      showPicked();
+      renderBulk(filtered());
+    } });
+  groupBoxes.set(box, repos);
+  showGroupPicked(box);
+  return el("td", { class: "c-sel", onclick: (e) => e.stopPropagation() }, box);
+}
+
+function showGroupPicked(box) {
+  const repos = groupBoxes.get(box), n = repos.filter((r) => state.picked.has(r.id)).length;
+  box.checked = n > 0 && n === repos.length;
+  box.indeterminate = n > 0 && n < repos.length;
+}
+
+// Updates the checkboxes in place. One repo can have several rows when grouped by list or topic.
+function showPicked() {
+  for (const tr of document.querySelectorAll("tr.repo")) tr.querySelector(".c-sel input").checked = state.picked.has(Number(tr.dataset.id));
+  for (const box of document.querySelectorAll("tr.group .c-sel input")) showGroupPicked(box);
+}
+
 // Shift-click applies the new state to every row between the previous click and this one.
 function pick(row, on, range) {
   const rows = [...document.querySelectorAll("tr.repo")];
@@ -531,8 +591,7 @@ function pick(row, on, range) {
     const id = Number(tr.dataset.id);
     on ? state.picked.add(id) : state.picked.delete(id);
   }
-  // grouped by list, one repo can have several rows
-  for (const tr of rows) tr.querySelector(".c-sel input").checked = state.picked.has(Number(tr.dataset.id));
+  showPicked();
   state.lastPicked = row;
   renderBulk(filtered());
 }
@@ -941,10 +1000,15 @@ $("#list-delete").addEventListener("click", async () => {
 // ---------------------------------------------------------------- wiring
 
 let searchTimer;
-for (const id of ["#q", "#f-topic", "#f-stars", "#f-forks", "#f-min", "#f-max"]) {
+for (const id of ["#q", "#f-topic", "#f-stars", "#f-stars-max", "#f-forks", "#f-forks-max", "#f-min", "#f-max"]) {
   $(id).addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(render, 120); });
 }
 for (const id of ["#f-starred", "#f-cloned", "#f-lang", "#group", "#f-dupes", "#f-archived"]) $(id).addEventListener("change", render);
+$("#group-topic").addEventListener("change", addGroupTopics);  // Enter, or leaving the box
+// picking a suggestion is not typing: add it right away
+$("#group-topic").addEventListener("input", (e) => {
+  if (e.target.value && (!e.inputType || e.inputType === "insertReplacementText")) addGroupTopics();
+});
 
 $("#check-btn").addEventListener("click", (e) => checkClones(e.target));
 $("#new-list-btn").addEventListener("click", () => openListDialog());

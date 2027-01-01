@@ -54,7 +54,7 @@ class PaginationTest(unittest.TestCase):
         api = FakeGraphQL(max_ok=15)
         stars = client(api).starred()
         self.assertEqual([n["nameWithOwner"] for _, n in stars], [n["nameWithOwner"] for _, n in STARS])
-        self.assertEqual(api.page_sizes[:3], [50, 25, 12])  # one try per size, no repeated heavy queries
+        self.assertEqual(api.page_sizes[:3], [100, 50, 25, 12])  # one try per size, no repeated heavy queries
         self.assertTrue(all(size == 12 for size in api.page_sizes[3:]))  # keeps the size that worked
 
     def test_gives_up_with_clear_error_at_minimum_size(self, _sleep):
@@ -63,7 +63,7 @@ class PaginationTest(unittest.TestCase):
             client(api).starred()
         self.assertIn("502 Bad Gateway", str(ctx.exception))
         self.assertNotIn("<html>", str(ctx.exception))
-        self.assertEqual(api.page_sizes, [50, 25, 12, 10, 10, 10, 10])  # min size gets backoff retries
+        self.assertEqual(api.page_sizes, [100, 50, 25, 12, 10, 10, 10, 10])  # min size gets backoff retries
 
     def test_batch_metadata_splits_on_timeout(self, _sleep):
         def handler(request):

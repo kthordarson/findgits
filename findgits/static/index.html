@@ -40,12 +40,16 @@
         <input id="f-topic" type="search" list="topics" placeholder="any" autocomplete="off">
       </label>
       <datalist id="topics"></datalist>
-      <label title="Only repos with at least this many stars on GitHub">Min stars
-        <input id="f-stars" type="number" min="0" step="1" placeholder="any">
-      </label>
-      <label title="Only repos with at least this many forks on GitHub">Min forks
-        <input id="f-forks" type="number" min="0" step="1" placeholder="any">
-      </label>
+      <span class="range" role="group" aria-label="Stars" title="Only repos with this many stars on GitHub">
+        Stars
+        <input id="f-stars" type="number" min="0" step="1" placeholder="min" aria-label="Minimum stars"> –
+        <input id="f-stars-max" type="number" min="0" step="1" placeholder="max" aria-label="Maximum stars">
+      </span>
+      <span class="range" role="group" aria-label="Forks" title="Only repos with this many forks on GitHub">
+        Forks
+        <input id="f-forks" type="number" min="0" step="1" placeholder="min" aria-label="Minimum forks"> –
+        <input id="f-forks-max" type="number" min="0" step="1" placeholder="max" aria-label="Maximum forks">
+      </span>
       <label>Group by
         <select id="group">
           <option value="">none</option><option value="list">list</option><option value="language">language</option>
@@ -54,6 +58,10 @@
           <option value="updated">last updated year</option><option value="created">created year</option><option value="starred">starred year</option>
         </select>
       </label>
+      <span id="group-topics" class="range" role="group" aria-label="Topics to group by" title="Group by these topics only. Leave empty for all topics." hidden>
+        <span id="group-topics-chosen"></span>
+        <input id="group-topic" type="search" list="topics" placeholder="all topics, or add…" aria-label="Add a topic to group by" autocomplete="off">
+      </span>
       <span id="owner-count" class="range" role="group" aria-label="Repos per owner" title="Only owners with this many repos in the current view" hidden>
         Repos per owner
         <input id="f-min" type="number" min="1" step="1" placeholder="min" aria-label="Minimum repos per owner"> –

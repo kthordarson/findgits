@@ -55,9 +55,11 @@ select, input[type=search], input[type=number], input:not([type]), textarea {
 .toolbar #q { width: 280px; }
 .range { display: flex; align-items: center; gap: 5px; color: var(--muted); }
 .range[hidden] { display: none; }
-.range input { width: 64px; }
 .toolbar #f-topic { width: 150px; }
-.toolbar #f-stars, .toolbar #f-forks { width: 80px; }
+.range input[type=number] { width: 72px; }
+.toolbar #group-topic { width: 160px; }
+button.chip { border: 0; }
+button.chip:hover { color: var(--danger); }
 .toolbar[hidden] { display: none; }
 .bulk { background: var(--accent-bg); }
 .check { display: inline-flex; align-items: center; gap: 5px; }
@@ -74,6 +76,7 @@ tbody tr.repo { cursor: pointer; }
 tbody tr.repo:hover { background: var(--row-hover); }
 tbody tr.selected { background: var(--accent-bg); }
 tr.group td { background: var(--panel); font-weight: 600; cursor: pointer; padding: 6px 8px; }
+tr.group td.c-sel { cursor: default; }
 tr.group .n { color: var(--muted); font-weight: normal; }
 .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .c-star { width: 24px; text-align: center; color: var(--star); }

@@ -239,7 +239,7 @@ class GitHub:
         path: list[str],
         variables: dict | None = None,
         cursor: str | None = None,
-        page_size: int = 70,
+        page_size: int = 100,
         min_page_size: int = 10,
         label: str = "",
     ) -> Iterator[dict]:
@@ -259,7 +259,8 @@ class GitHub:
                     logger.error(f"[{label}] page {page} still times out at the minimum page size {size}: {e}")
                     raise
                 page -= 1
-                size = max(min_page_size, size // 2)
+                # size = max(min_page_size, size // 2)
+                size = max(min_page_size, size - min_page_size)
                 logger.warning(f"[{label}] GitHub timed out, retrying page with {size} per page")
                 continue
             conn = data
@@ -436,9 +437,7 @@ class GitHub:
         refs = f"{quote(base, safe='/')}...{quote(head, safe='/:')}"
         try:
             # the first page includes the whole diff, so ask for the second
-            r = self._request(
-                "GET", f"/repos/{full_name}/compare/{refs}", label="compare", params={"per_page": 1, "page": 2}, follow_redirects=True
-            )
+            r = self._request("GET", f"/repos/{full_name}/compare/{refs}", label="compare", params={"per_page": 1, "page": 2}, follow_redirects=True)
         except GitHubNotFound as e:
             logger.warning(f"GitHub not found for comparison {full_name} {refs}: {e}")
             return None

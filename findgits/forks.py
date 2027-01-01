@@ -42,11 +42,13 @@ def sync_forks(session: Session, gh: GitHub, seconds: float = 30) -> dict:
     order = (Repo.forks_fetched_at.is_not(None), Repo.forks_fetched_at, Repo.is_starred.desc(), Repo.id)
     repos = list(session.scalars(select(Repo).where(*due).order_by(*order)))
     result = {"loaded": 0, "failed": 0, "remaining": len(repos)}
-    logger.debug(f'syncforks: {len(repos)} repos to check')
+    logger.debug(f'syncforks: {len(repos)} repos to check, batches: {len(list(_batches(repos)))}')
     for batch in _batches(repos):
         if result["loaded"] + result["failed"] and time.monotonic() - started > seconds:
+            logger.warning(f'syncforks: time limit reached after {time.monotonic() - started:.2f} seconds')
             break
         found = gh.fork_lists({r.full_name: r.forks for r in batch}, SYNC_EACH)
+        logger.debug(f'syncforks: found forks for batch: {found} ... batch size: {len(batch)}')
         for repo in batch:
             forks = found.get(repo.full_name)
             # a failure counts as fetched too, or the same repo would be asked for forever
